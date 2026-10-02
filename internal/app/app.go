@@ -1,0 +1,274 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"air_phantom/internal/db"
+	httpd "air_phantom/internal/delivery/http"
+	"air_phantom/internal/domain"
+	"air_phantom/internal/env"
+	"air_phantom/internal/metrics"
+	"air_phantom/internal/phantom"
+
+	"github.com/ikermy/air-common/pkg/comdb"
+	"github.com/ikermy/air-common/pkg/crypto"
+	"github.com/ikermy/air-common/pkg/model"
+	"github.com/ikermy/air-common/pkg/model/google"
+	"github.com/ikermy/air-common/pkg/model/mistral"
+	"github.com/ikermy/air-common/pkg/model/openai"
+	"github.com/ikermy/air-common/pkg/rpc"
+	"github.com/ikermy/air-logger/v2/pkg/logger"
+)
+
+// App — корневой контейнер приложения.
+type App struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	cfg    *domain.Config
+
+	DB      *db.DB
+	Phantom *phantom.Phantom
+	Hub     *phantom.Hub
+	Server  *httpd.Server
+
+	exit chan struct{}
+}
+
+// New собирает зависимости приложения.
+func New(parent context.Context, cfg *domain.Config) *App {
+	ctx, cancel := context.WithCancel(parent)
+	metrics.Register()
+
+	a := &App{
+		ctx:    ctx,
+		cancel: cancel,
+		cfg:    cfg,
+		exit:   make(chan struct{}),
+	}
+
+	sinks := []phantom.Sink{}
+	if cfg.TestMode {
+		sinks = append(sinks, phantom.NewConsoleSink())
+	}
+
+	var engines phantom.Model
+	if dbHost := env.Get("DB_HOST"); dbHost != "" {
+		d, err := db.New(ctx)
+		if err != nil {
+			logger.Fatal("Ошибка инициализации БД: %v", err)
+		}
+		a.DB = d
+
+		if err := pingDB(ctx, d); err != nil {
+			logger.Error("БД недоступна (%s): %v", dbHost, err)
+			logger.Error("Подсказка: из нативного приложения укажите опубликованный адрес БД, " +
+				"например DB_HOST=127.0.0.1:3306 (имя docker-контейнера air_db из хоста не резолвится). " +
+				"Vision/STT отключены, работают хоткеи, скриншоты и консоль.")
+		} else {
+			// Диалоги НЕ сохраняем в БД: каждая сессия не должна знать о прошлых.
+			opts := []model.RouterOption{}
+
+			var mkProvider model.MasterKeyProvider
+			if env.Get("GRPC_CONFIG_HOST") != "" && env.Get("SERVICE_KEY_FILE") != "" {
+				rpcClient, err := rpc.New()
+				if err != nil {
+					logger.Error("RPC оркестратора недоступен, продолжаю без MasterKey: %v", err)
+				} else {
+					cached := newCachedMasterKeyClient(rpcClient)
+					mkProvider = cached
+					opts = append(opts, model.WithMasterKeyProvider(cached))
+				}
+			}
+			opts = append(opts,
+				openai.NewAsRouterOption(),
+				mistral.NewAsRouterOption(),
+				google.NewAsRouterOption(),
+			)
+			r := model.NewModelRouter(ctx, d, opts...)
+			engines = &routerEngine{router: r, db: d}
+			if !verifyModel(ctx, d, cfg.UID, mkProvider) {
+				logger.Warn("Vision/STT отключены: API-ключ недоступен (см. сообщение выше)")
+				engines = nil
+			}
+		}
+	} else {
+		logger.Warn("DB_HOST не задан: vision/STT недоступны, работают хоткеи, скриншоты и консоль")
+	}
+
+	ph := phantom.New(ctx, cfg, engines, sinks...)
+	hub := phantom.NewHub(ph, cfg.Server.Token)
+	ph.AddSink(hub)
+
+	a.Phantom = ph
+	a.Hub = hub
+	a.Server = httpd.NewServer(cfg, ph, hub)
+
+	return a
+}
+
+// routerEngine адаптирует air-common Router к phantom.Model и умеет
+// инициализировать диалог/респондента перед запросом.
+type routerEngine struct {
+	router *model.Router
+	db     *db.DB
+}
+
+func (e *routerEngine) RequestStreaming(userID uint32, dialogID uint64, text string, onDelta func(delta string, done bool) error, files ...model.FileUpload) error {
+	return e.router.RequestStreaming(userID, dialogID, text, onDelta, files...)
+}
+
+func (e *routerEngine) TranscribeAudio(userID uint32, audioData []byte, fileName string) (string, error) {
+	return e.router.TranscribeAudio(userID, audioData, fileName)
+}
+
+// StartRealtimeTranscription запускает realtime-сессию «только распознавание».
+// Если провайдер не поддерживает такой режим — возвращает ошибку (откат на batch).
+func (e *routerEngine) StartRealtimeTranscription(userID uint32, dialogID, respId uint64) error {
+	return e.router.StartRealtimeTranscription(userID, dialogID, respId)
+}
+
+func (e *routerEngine) SendRealtimeAudio(userID uint32, respId uint64, pcm16 []byte) error {
+	rp, ok := e.router.GetRealtimeProvider(userID)
+	if !ok {
+		return fmt.Errorf("realtime-провайдер недоступен для userID=%d", userID)
+	}
+	return rp.SendRealtimeAudio(respId, pcm16)
+}
+
+func (e *routerEngine) SubscribeRealtimeEvents(userID uint32, respId uint64) (<-chan model.RealtimeEvent, error) {
+	rp, ok := e.router.GetRealtimeProvider(userID)
+	if !ok {
+		return nil, fmt.Errorf("realtime-провайдер недоступен для userID=%d", userID)
+	}
+	return rp.SubscribeEvents(respId)
+}
+
+func (e *routerEngine) UnsubscribeRealtimeEvents(userID uint32, respId uint64, sub <-chan model.RealtimeEvent) {
+	if rp, ok := e.router.GetRealtimeProvider(userID); ok {
+		rp.UnsubscribeEvents(respId, sub)
+	}
+}
+
+func (e *routerEngine) CloseRealtimeSession(respId uint64) {
+	e.router.DisconnectRealtimeSession(respId)
+}
+
+// EnsureDialog регистрирует респондента air-common для dialogID, чтобы
+// RequestStreaming мог определить провайдера диалога.
+func (e *routerEngine) EnsureDialog(userID uint32, dialogID uint64) error {
+	rec, err := e.db.GetActiveModel(userID)
+	if err != nil {
+		return err
+	}
+	if rec == nil {
+		return fmt.Errorf("активная модель не найдена для uid=%d", userID)
+	}
+	_, err = e.router.GetOrSetRespGPT(model.Assistant{
+		UserID:   userID,
+		Provider: rec.Provider,
+		AssistId: rec.AssistId,
+	}, dialogID, dialogID, rec.AssistId)
+	return err
+}
+
+// verifyModel логирует активную модель и состояние API-ключа (без раскрытия секрета).
+// Читает ключ через ту же обёртку MasterKey, что и роутер. Возвращает true, если ключ пригоден.
+func verifyModel(ctx context.Context, d *db.DB, uid uint32, mkProvider model.MasterKeyProvider) bool {
+	m, err := d.GetActiveModel(uid)
+	if err != nil {
+		logger.Error("Проверка модели: %v", err)
+		return false
+	}
+	if m == nil {
+		logger.Error("Активная модель для uid=%d не найдена (user_models)", uid)
+		return false
+	}
+	logger.Info("Активная модель: provider=%s model_id=%d", m.Provider, m.ModelId)
+
+	var dbx comdb.Exterior = d
+	if mkProvider != nil {
+		dbx = model.WrapDBWithMasterKeyDecryption(ctx, d, mkProvider)
+	}
+
+	key, err := dbx.GetUserAPIKey(uid, m.Provider)
+	if err != nil {
+		if errors.Is(err, model.ErrMasterKeyUnavailable) {
+			logger.Error("MasterKey пользователя недоступен: войдите в Landing (air_front), "+
+				"чтобы ключ попал в кэш оркестратора: %v", err)
+		} else {
+			logger.Error("API-ключ для %s недоступен: %v", m.Provider, err)
+		}
+		return false
+	}
+	switch {
+	case key == "":
+		logger.Error("API-ключ для %s не найден для uid=%d (user_api_keys)", m.Provider, uid)
+		return false
+	case crypto.IsEncryptedWithMasterKey(key):
+		logger.Error("API-ключ зашифрован MasterKey ($mk$), но MasterKeyProvider не настроен. " +
+			"Задайте GRPC_CONFIG_HOST (gRPC airorc) и SERVICE_KEY_FILE")
+		return false
+	case crypto.IsEncryptedWithAppKey(key):
+		logger.Error("API-ключ зашифрован $app$, но APP_ENCRYPTION_KEY не задан или неверен")
+		return false
+	default:
+		logger.Info("API-ключ для %s: настроен и расшифрован", m.Provider)
+		return true
+	}
+}
+
+// pingDB проверяет доступность БД с коротким таймаутом.
+func pingDB(ctx context.Context, d *db.DB) error {
+	pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return d.Conn().PingContext(pingCtx)
+}
+
+// ExitCh возвращает канал завершения.
+func (a *App) ExitCh() <-chan struct{} { return a.exit }
+
+// Run запускает приложение.
+func (a *App) Run() {
+	if a.DB != nil {
+		go a.DB.HandlerClose()
+	}
+
+	if err := a.Phantom.Start(); err != nil {
+		logger.Fatal("Phantom: ошибка запуска: %v", err)
+	}
+
+	go func() {
+		if err := a.Server.ListenAndServe(a.ctx); err != nil && a.ctx.Err() == nil {
+			logger.Error("HTTP-сервер остановлен: %v", err)
+		}
+	}()
+
+	go a.Server.WriteQRToConsole()
+
+	go func() {
+		<-a.ctx.Done()
+		logger.Info("App: завершение работы...")
+		a.Phantom.Stop()
+		if a.DB != nil {
+			a.DB.CloseDoneCh()
+		}
+
+		select {
+		case <-a.exit:
+		default:
+			close(a.exit)
+		}
+	}()
+}
+
+// Shutdown инициирует завершение.
+func (a *App) Shutdown() {
+	a.cancel()
+	select {
+	case <-a.exit:
+	case <-time.After(5 * time.Second):
+	}
+}

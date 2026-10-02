@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>air_phantom</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+         background: #0e1116; color: #e6edf3; font-size: 18px; }
+  header { position: sticky; top: 0; background: #161b22; padding: 10px 14px;
+           border-bottom: 1px solid #30363d; display: flex; gap: 8px; align-items: center; }
+  #status { font-size: 13px; opacity: .8; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:#444; margin-right:4px; }
+  .dot.on { background:#2ea043; }
+  #log { padding: 12px 14px 160px; }
+  .stt { opacity:.75; font-style: italic; }
+  .ai { background:#182030; border:1px solid #2b3a55; border-radius:12px; padding:10px 12px; margin:8px 0; white-space: pre-wrap; }
+  .err { color:#ff7b72; }
+  .info { color:#8b949e; font-size:14px; }
+  .shotrow { display:flex; gap:6px; overflow-x:auto; padding:6px 14px; }
+  .shotrow img { height:64px; border:1px solid #30363d; border-radius:6px; }
+  footer { position: fixed; bottom:0; left:0; right:0; background:#161b22; border-top:1px solid #30363d; padding:8px; }
+  .row { display:flex; gap:6px; margin-bottom:6px; flex-wrap: wrap; }
+  button { flex:1; min-width: 78px; padding:10px; border-radius:10px; border:1px solid #30363d;
+           background:#21262d; color:#e6edf3; font-size:15px; }
+  button:active { background:#30363d; }
+  button.ctx.active { background:#1f6feb; border-color:#1f6feb; }
+  input { flex:1; padding:10px; border-radius:10px; border:1px solid #30363d; background:#0d1117; color:#e6edf3; font-size:16px; }
+</style>
+</head>
+<body>
+<header>
+  <span><span id="mic" class="dot"></span>mic</span>
+  <span><span id="loop" class="dot"></span>sys</span>
+  <span id="status">подключение…</span>
+</header>
+
+<div id="log"></div>
+<div id="shots" class="shotrow"></div>
+
+<footer>
+  <div class="row" id="contexts"></div>
+  <div class="row">
+    <button onclick="cmd('screenshot')">📷 Кадр</button>
+    <button onclick="cmd('send_screenshots')">➤ Отправить</button>
+    <button onclick="cmd('clear')">🗑 Очистить</button>
+    <button onclick="cmd('toggle_mic')">🎙 Mic</button>
+    <button onclick="cmd('toggle_loopback')">🔊 Sys</button>
+  </div>
+  <div class="row">
+    <input id="text" placeholder="Вопрос текстом…" onkeydown="if(event.key==='Enter')ask()">
+    <button onclick="ask()">Спросить</button>
+  </div>
+</footer>
+
+<script>
+const token = new URLSearchParams(location.search).get('token') || '';
+let ws, current = null;
+
+function log(html, cls) {
+  const d = document.createElement('div');
+  if (cls) d.className = cls;
+  d.innerHTML = html;
+  document.getElementById('log').appendChild(d);
+  window.scrollTo(0, document.body.scrollHeight);
+}
+
+function ensureAnswer() {
+  if (!current) {
+    current = document.createElement('div');
+    current.className = 'ai';
+    document.getElementById('log').appendChild(current);
+  }
+  return current;
+}
+
+function cmd(command, extra) {
+  send(Object.assign({command}, extra || {}));
+}
+function ask() {
+  const t = document.getElementById('text').value.trim();
+  if (!t) return;
+  send({command:'ask', text:t});
+  document.getElementById('text').value = '';
+}
+function send(obj) { if (ws && ws.readyState===1) ws.send(JSON.stringify(obj)); }
+
+function renderShots(list) {
+  const box = document.getElementById('shots');
+  box.innerHTML = '';
+  (list||[]).forEach(s => {
+    const img = document.createElement('img');
+    img.src = '/media/' + s.id + '?token=' + encodeURIComponent(token);
+    box.appendChild(img);
+  });
+}
+
+function renderContexts(list) {
+  const box = document.getElementById('contexts');
+  box.innerHTML = '';
+  (list||[]).forEach(c => {
+    const b = document.createElement('button');
+    b.className = 'ctx' + (c.name === window.__ctx ? ' active' : '');
+    b.textContent = c.name;
+    b.onclick = () => { window.__ctx = c.name; cmd('set_context', {context:c.name}); renderContexts(list); };
+    box.appendChild(b);
+  });
+}
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/phantom/ws?token=${encodeURIComponent(token)}`);
+  ws.onopen = () => { document.getElementById('status').textContent = 'на связи'; };
+  ws.onclose = () => { document.getElementById('status').textContent = 'нет связи, переподключение…'; setTimeout(connect, 1500); };
+  ws.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    switch (m.type) {
+      case 'status':
+        document.getElementById('mic').className = 'dot' + (m.mic ? ' on' : '');
+        document.getElementById('loop').className = 'dot' + (m.loopback ? ' on' : '');
+        document.getElementById('status').textContent = `кадров: ${m.count||0}` + (m.context ? ` · ${m.context}` : '');
+        break;
+      case 'stt':
+        log(`<span class="stt">${m.source==='mic'?'[я]':'[система]'} ${m.text}</span>`);
+        break;
+      case 'answer_delta':
+        ensureAnswer().textContent += (m.text || '');
+        window.scrollTo(0, document.body.scrollHeight);
+        break;
+      case 'answer_done':
+        ensureAnswer().textContent = m.message || ensureAnswer().textContent;
+        current = null;
+        window.scrollTo(0, document.body.scrollHeight);
+        break;
+      case 'screenshot_added':
+        cmd('__noop');
+        refreshShots(m);
+        break;
+      case 'screenshot_cleared':
+        renderShots([]);
+        break;
+      case 'context_changed':
+        window.__ctx = m.context;
+        break;
+      case 'error':
+        log(`⚠️ ${m.message}`, 'err');
+        break;
+      case 'info':
+        if (m.contexts) renderContexts(m.contexts);
+        else log(m.message, 'info');
+        break;
+    }
+  };
+}
+
+// Простейшее обновление превью: по событию добавляем кадр.
+function refreshShots(m) {
+  if (!window.__shots) window.__shots = [];
+  if (m.screenshot) window.__shots.push(m.screenshot);
+  if ((m.count||0) < window.__shots.length) window.__shots = window.__shots.slice(-m.count);
+  renderShots(window.__shots);
+}
+
+connect();
+</script>
+</body>
+</html>
