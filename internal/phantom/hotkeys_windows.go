@@ -112,10 +112,12 @@ type Hotkeys struct {
 	stop    chan struct{}
 	errMu   sync.Mutex
 	lastErr error
+
+	doneCh chan struct{} // закрывается после регистрации всех комбинаций
 }
 
 // NewHotkeys создаёт менеджер. Комбинации могут повторяться — они будут пропущены с логом.
-func NewHotkeys(actions []HotkeyAction, onFire, onRelease func(HotkeyAction)) *Hotkeys {
+func NewHotkeys(actions []HotkeyAction, onFire, onRelease func(HotkeyAction), doneCh chan struct{}) *Hotkeys {
 	h := &Hotkeys{
 		actions:   make(map[string]HotkeyAction),
 		combo:     make(map[string]int),
@@ -124,6 +126,7 @@ func NewHotkeys(actions []HotkeyAction, onFire, onRelease func(HotkeyAction)) *H
 		onFire:    onFire,
 		onRelease: onRelease,
 		stop:      make(chan struct{}),
+		doneCh:    doneCh,
 	}
 	id := 1
 	for _, a := range actions {
@@ -225,7 +228,11 @@ func (h *Hotkeys) run() {
 		if label == "" {
 			label = act.Key
 		}
-		r, _, e := procRegisterHotKey.Call(uintptr(h.hwnd), uintptr(id), uintptr(mods|modNoRepeat), uintptr(vk))
+		flags := mods
+		if !act.Repeat {
+			flags |= modNoRepeat // без повтора по умолчанию
+		}
+		r, _, e := procRegisterHotKey.Call(uintptr(h.hwnd), uintptr(id), uintptr(flags), uintptr(vk))
 		if r == 0 {
 			logger.Warn("Hotkeys: %s — %s (не зарегистрирована, занята другой программой): %v", norm, label, e)
 		} else {
@@ -241,6 +248,8 @@ func (h *Hotkeys) run() {
 		}
 		logger.Info("Hotkeys: %s — %s (удержание)", normalizeCombo(hc.action.Combo), label)
 	}
+
+	h.LoggingDone()
 
 	// Комбинации удержания отслеживаем опросом GetAsyncKeyState (без хука).
 	if len(h.holds) > 0 {
@@ -266,6 +275,12 @@ func (h *Hotkeys) run() {
 		activeHotkeys = nil
 	}
 	activeHotkeysMu.Unlock()
+}
+
+func (h *Hotkeys) LoggingDone() {
+	if h.doneCh != nil {
+		close(h.doneCh)
+	}
 }
 
 func (h *Hotkeys) handle(id uintptr) {
@@ -426,6 +441,10 @@ func keyCode(name string) (uint32, bool) {
 		return 0x27, true
 	case "down":
 		return 0x28, true
+	case ",", "comma", "oem_comma":
+		return 0xBC, true
+	case ".", "period", "dot", "oem_period":
+		return 0xBE, true
 	}
 	if n, err := strconv.Atoi(name); err == nil && n >= 0 && n <= 9 {
 		return uint32(0x30 + n), true

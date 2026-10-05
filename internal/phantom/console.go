@@ -76,6 +76,8 @@ func (c *ConsoleSink) Emit(ev domain.Event) {
 		fmt.Fprintln(os.Stdout, "[screenshot] buffer cleared")
 	case domain.EventContext:
 		fmt.Fprintf(os.Stdout, "[context] %s\n", ev.Context)
+	case domain.EventScroll:
+		fmt.Fprintf(os.Stdout, "[scroll] %+d\n", ev.Scroll)
 	case domain.EventError:
 		fmt.Fprintf(os.Stderr, "[error] %s\n", ev.Message)
 	case domain.EventInfo:

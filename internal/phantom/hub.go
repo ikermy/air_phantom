@@ -21,6 +21,8 @@ type Hub struct {
 
 	mu      sync.RWMutex
 	clients map[*wsClient]struct{}
+	// onConn вызывается при изменении числа подключений (передаётся новое число).
+	onConn func(int)
 }
 
 type wsClient struct {
@@ -63,6 +65,22 @@ func (h *Hub) Count() int {
 	return len(h.clients)
 }
 
+// SetOnConnChange задаёт колбэк на изменение числа подключений.
+func (h *Hub) SetOnConnChange(f func(int)) {
+	h.mu.Lock()
+	h.onConn = f
+	h.mu.Unlock()
+}
+
+func (h *Hub) notifyConn() {
+	h.mu.RLock()
+	f := h.onConn
+	h.mu.RUnlock()
+	if f != nil {
+		f(h.Count())
+	}
+}
+
 // ServeWS обрабатывает подключение телефона.
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	if h.token != "" && r.URL.Query().Get("token") != h.token {
@@ -81,6 +99,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	h.mu.Unlock()
 	metrics.ActiveWS.Inc()
 	logger.Info("Hub: телефон подключён (всего=%d)", h.Count())
+	h.notifyConn()
 
 	// Начальное состояние.
 	if st, err := json.Marshal(h.phantom.Status()); err == nil {
@@ -100,6 +119,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	close(c.send)
 	_ = conn.Close()
 	logger.Info("Hub: телефон отключён (всего=%d)", h.Count())
+	h.notifyConn()
 }
 
 func (c *wsClient) writeLoop() {

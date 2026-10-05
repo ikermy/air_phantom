@@ -51,6 +51,15 @@ type Event struct {
 	// (для склейки delta/done и раскладки ответов в мобильном приложении).
 	Origin    Origin `json:"origin,omitempty"`
 	RequestID string `json:"request_id,omitempty"`
+
+	// Scroll — шаг прокрутки контента на клиенте (положительный — вниз).
+	Scroll int `json:"scroll,omitempty"`
+
+	// Nav — переход между ответами ИИ: -1 — предыдущий (старый), +1 — следующий (новый).
+	Nav int `json:"nav,omitempty"`
+
+	// Tab — переключение вкладки канала: -1 — назад, +1 — вперёд.
+	Tab int `json:"tab,omitempty"`
 }
 
 // Redis — параметры подключения (заполняются в main.go из env).

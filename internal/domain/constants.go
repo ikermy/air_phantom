@@ -24,7 +24,14 @@ const (
 	HotkeyScreenshot     = "screenshot"
 	HotkeySendScreens    = "send_screenshots"
 	HotkeyClearBuffer    = "clear_buffer"
-	HotkeyPanic          = "panic"
+	HotkeyScrollUp       = "scroll_up"
+	HotkeyScrollDown     = "scroll_down"
+	HotkeyNavPrev        = "nav_prev" // переход к предыдущему (старому) ответу ИИ
+	HotkeyNavNext        = "nav_next" // переход к следующему (новому) ответу ИИ
+	HotkeyTabPrev        = "tab_prev" // предыдущая вкладка канала (mic/lop/src/txt)
+	HotkeyTabNext        = "tab_next" // следующая вкладка канала
+	HotkeyResetContext   = "reset_context"
+	HotkeySendSelection  = "send_selection"
 )
 
 // Дефолтные комбинации горячих клавиш (fallback, если в конфиге пусто).
@@ -34,7 +41,14 @@ var defaultHotkeys = map[string]string{
 	HotkeyScreenshot:     "ctrl+alt+s",
 	HotkeySendScreens:    "ctrl+alt+enter",
 	HotkeyClearBuffer:    "ctrl+alt+c",
-	HotkeyPanic:          "ctrl+alt+x",
+	HotkeyScrollUp:       "ctrl+alt+up",
+	HotkeyScrollDown:     "ctrl+alt+down",
+	HotkeyNavPrev:        "ctrl+alt+left",
+	HotkeyNavNext:        "ctrl+alt+right",
+	HotkeyTabPrev:        "ctrl+shift+,",
+	HotkeyTabNext:        "ctrl+shift+.",
+	HotkeyResetContext:   "ctrl+alt+r",
+	HotkeySendSelection:  "ctrl+alt+q",
 }
 
 // Человекочитаемые описания действий горячих клавиш.
@@ -44,7 +58,14 @@ var hotkeyLabels = map[string]string{
 	HotkeyScreenshot:     "скриншот → буфер",
 	HotkeySendScreens:    "отправить буфер скриншотов в ИИ",
 	HotkeyClearBuffer:    "очистить буфер скриншотов",
-	HotkeyPanic:          "паника: стоп всего захвата",
+	HotkeyScrollUp:       "прокрутить контент на телефоне вверх",
+	HotkeyScrollDown:     "прокрутить контент на телефоне вниз",
+	HotkeyNavPrev:        "предыдущий ответ ИИ",
+	HotkeyNavNext:        "следующий ответ ИИ",
+	HotkeyTabPrev:        "переключить вкладку назад (mic/lop/src/txt)",
+	HotkeyTabNext:        "переключить вкладку вперёд (mic/lop/src/txt)",
+	HotkeyResetContext:   "сбросить контекст (новый dialogID)",
+	HotkeySendSelection:  "отправить выделенный текст в ИИ",
 }
 
 // HotkeyLabel возвращает описание действия по ключу хоткея.
@@ -57,15 +78,21 @@ func HotkeyLabel(key string) string {
 
 // Типы событий, публикуемых ядром в Sink (hub / console).
 const (
-	EventStatus          = "status"
-	EventSTT             = "stt"
-	EventAnswerDelta     = "answer_delta"
-	EventAnswerDone      = "answer_done"
-	EventScreenshotAdded = "screenshot_added"
-	EventScreenshotClear = "screenshot_cleared"
-	EventContext         = "context_changed"
-	EventError           = "error"
-	EventInfo            = "info"
+	EventStatus            = "status"
+	EventSTT               = "stt"
+	EventRequestStarted    = "request_started"
+	EventAnswerDelta       = "answer_delta"
+	EventAnswerDone        = "answer_done"
+	EventScroll            = "scroll"        // прокрутка контента на клиенте (телефон/ПК-пульт)
+	EventNav               = "nav"           // переход между ответами ИИ (←/→)
+	EventTab               = "tab"           // переключение вкладки канала (mic/lop/src/txt)
+	EventContextReset      = "context_reset" // контекст сброшен (новый dialogID)
+	EventScreenshotAdded   = "screenshot_added"
+	EventScreenshotClear   = "screenshot_cleared"
+	EventScreenshotContext = "screenshot_context" // скриншот отправлен с контекстом loopback
+	EventContext           = "context_changed"
+	EventError             = "error"
+	EventInfo              = "info"
 )
 
 // Команды с телефона.
@@ -79,4 +106,6 @@ const (
 	CmdSetPrompt    = "set_prompt"
 	CmdSetContext   = "set_context"
 	CmdReloadConfig = "reload_config"
+	CmdResetContext = "reset_context"
+	CmdShutdown     = "shutdown" // приложение-клиент завершено — гасим сервер
 )

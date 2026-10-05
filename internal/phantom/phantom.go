@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,10 +35,11 @@ type Model interface {
 
 // Phantom — ядро канала: владелец буфера кадров, тумблеров, аудио и хоткеев.
 type Phantom struct {
-	ctx   context.Context
-	cfg   *domain.Config
-	model Model
-	sinks []Sink
+	ctx    context.Context
+	cfg    *domain.Config
+	model  Model
+	sinks  []Sink
+	doneCh chan struct{} // закрывается после регистрации всех комбинаций
 
 	audio   *AudioManager
 	capture *Capture
@@ -70,6 +72,9 @@ type Phantom struct {
 	seq         atomic.Uint64
 	lastSt      atomic.Value // string — последний распознанный текст (для промпта)
 	micDataOnce atomic.Bool  // первая порция данных с микрофона (диагностика)
+
+	// onShutdown вызывается по команде shutdown от клиента (завершение приложения).
+	onShutdown func()
 }
 
 // dialogTurn — одна распознанная реплика диалога.
@@ -88,12 +93,13 @@ type pendingReq struct {
 }
 
 // New создаёт ядро. model может быть nil — тогда vision/STT недоступны.
-func New(ctx context.Context, cfg *domain.Config, m Model, sinks ...Sink) *Phantom {
+func New(ctx context.Context, cfg *domain.Config, m Model, doneCh chan struct{}, sinks ...Sink) *Phantom {
 	p := &Phantom{
-		ctx:   ctx,
-		cfg:   cfg,
-		model: m,
-		sinks: sinks,
+		ctx:    ctx,
+		cfg:    cfg,
+		model:  m,
+		sinks:  sinks,
+		doneCh: doneCh,
 	}
 	if len(cfg.Contexts) > 0 {
 		p.contextName = cfg.Contexts[0].Name
@@ -104,6 +110,11 @@ func New(ctx context.Context, cfg *domain.Config, m Model, sinks ...Sink) *Phant
 	p.loopQ = make(chan pendingReq, 16)
 	p.lastSt.Store("")
 	return p
+}
+
+// SetOnShutdown задаёт обработчик завершения сервера по команде shutdown.
+func (p *Phantom) SetOnShutdown(fn func()) {
+	p.onShutdown = fn
 }
 
 // AddSink добавляет приёмник событий (например, WebSocket-хаб).
@@ -213,9 +224,16 @@ func (p *Phantom) registerHotkeys() {
 		{Key: domain.HotkeyScreenshot, Combo: p.cfg.Hotkey(domain.HotkeyScreenshot), Label: domain.HotkeyLabel(domain.HotkeyScreenshot)},
 		{Key: domain.HotkeySendScreens, Combo: p.cfg.Hotkey(domain.HotkeySendScreens), Label: domain.HotkeyLabel(domain.HotkeySendScreens)},
 		{Key: domain.HotkeyClearBuffer, Combo: p.cfg.Hotkey(domain.HotkeyClearBuffer), Label: domain.HotkeyLabel(domain.HotkeyClearBuffer)},
-		{Key: domain.HotkeyPanic, Combo: p.cfg.Hotkey(domain.HotkeyPanic), Label: domain.HotkeyLabel(domain.HotkeyPanic)},
+		{Key: domain.HotkeyScrollUp, Combo: p.cfg.Hotkey(domain.HotkeyScrollUp), Label: domain.HotkeyLabel(domain.HotkeyScrollUp), Repeat: true},
+		{Key: domain.HotkeyScrollDown, Combo: p.cfg.Hotkey(domain.HotkeyScrollDown), Label: domain.HotkeyLabel(domain.HotkeyScrollDown), Repeat: true},
+		{Key: domain.HotkeyNavPrev, Combo: p.cfg.Hotkey(domain.HotkeyNavPrev), Label: domain.HotkeyLabel(domain.HotkeyNavPrev), Repeat: true},
+		{Key: domain.HotkeyNavNext, Combo: p.cfg.Hotkey(domain.HotkeyNavNext), Label: domain.HotkeyLabel(domain.HotkeyNavNext), Repeat: true},
+		{Key: domain.HotkeyTabPrev, Combo: p.cfg.Hotkey(domain.HotkeyTabPrev), Label: domain.HotkeyLabel(domain.HotkeyTabPrev)},
+		{Key: domain.HotkeyTabNext, Combo: p.cfg.Hotkey(domain.HotkeyTabNext), Label: domain.HotkeyLabel(domain.HotkeyTabNext)},
+		{Key: domain.HotkeyResetContext, Combo: p.cfg.Hotkey(domain.HotkeyResetContext), Label: domain.HotkeyLabel(domain.HotkeyResetContext)},
+		{Key: domain.HotkeySendSelection, Combo: p.cfg.Hotkey(domain.HotkeySendSelection), Label: domain.HotkeyLabel(domain.HotkeySendSelection)},
 	}
-	p.hotkeys = NewHotkeys(actions, p.runAction, p.runRelease)
+	p.hotkeys = NewHotkeys(actions, p.runAction, p.runRelease, p.doneCh)
 	if err := p.hotkeys.Start(); err != nil {
 		logger.Error("Phantom: горячие клавиши недоступны: %v", err)
 	}
@@ -237,9 +255,68 @@ func (p *Phantom) runAction(a HotkeyAction) {
 		p.SendScreenshots("")
 	case domain.HotkeyClearBuffer:
 		p.ClearBuffer()
-	case domain.HotkeyPanic:
-		p.Panic()
+	case domain.HotkeyScrollUp:
+		p.Scroll(-1)
+	case domain.HotkeyScrollDown:
+		p.Scroll(1)
+	case domain.HotkeyNavPrev:
+		p.Nav(-1)
+	case domain.HotkeyNavNext:
+		p.Nav(1)
+	case domain.HotkeyTabPrev:
+		p.SwitchTab(-1)
+	case domain.HotkeyTabNext:
+		p.SwitchTab(1)
+	case domain.HotkeyResetContext:
+		p.ResetContext()
+	case domain.HotkeySendSelection:
+		p.SendSelection()
 	}
+}
+
+// ResetContext сбрасывает контекст: следующие запросы пойдут в новый dialogID,
+// чтобы модель не «циклилась» на одном и том же диалоге/истории.
+func (p *Phantom) ResetContext() {
+	p.mu.Lock()
+	p.dialogMain = 0
+	p.dialogLoop = 0
+	p.recent = nil
+	p.mu.Unlock()
+	p.lastSt.Store("")
+	p.emit(domain.Event{Type: domain.EventContextReset})
+	p.emit(domain.Event{Type: domain.EventInfo, Message: "контекст сброшен: новый dialogID"})
+}
+
+// SendSelection отправляет в ИИ выделенный текст (аналог Ctrl+C).
+func (p *Phantom) SendSelection() {
+	text, err := readSelectedText()
+	if err != nil || strings.TrimSpace(text) == "" {
+		p.emit(domain.Event{Type: domain.EventError, Message: "не удалось получить выделенный текст"})
+		return
+	}
+	p.emit(domain.Event{Type: domain.EventInfo, Message: "отправка выделенного текста"})
+	p.Ask(text)
+}
+
+// Scroll отправляет клиентам (телефон/PWA) событие прокрутки контента.
+// delta: отрицательный — вверх, положительный — вниз.
+func (p *Phantom) Scroll(delta int) {
+	logger.Info("Phantom: scroll %+d → клиенты", delta)
+	p.emit(domain.Event{Type: domain.EventScroll, Scroll: delta})
+}
+
+// Nav отправляет клиентам переход между ответами ИИ.
+// direction: -1 — предыдущий (старый) ответ, +1 — следующий (новый).
+func (p *Phantom) Nav(direction int) {
+	logger.Info("Phantom: nav %+d → клиенты", direction)
+	p.emit(domain.Event{Type: domain.EventNav, Nav: direction})
+}
+
+// SwitchTab отправляет клиентам переключение вкладки канала.
+// direction: -1 — предыдущая, +1 — следующая (mic → lop → src → txt).
+func (p *Phantom) SwitchTab(direction int) {
+	logger.Info("Phantom: tab %+d → клиенты", direction)
+	p.emit(domain.Event{Type: domain.EventTab, Tab: direction})
 }
 
 // runRelease обрабатывает отпускание комбинаций режима удержания.
@@ -298,20 +375,6 @@ func (p *Phantom) flushSTT(source domain.Source) {
 	}
 }
 
-// Panic выключает весь захват.
-func (p *Phantom) Panic() {
-	p.mic.Store(false)
-	p.loop.Store(false)
-	if p.audio != nil {
-		p.audio.SetEnabled(domain.SourceMic, false)
-		p.audio.SetEnabled(domain.SourceSystem, false)
-	}
-	p.flushSTT(domain.SourceMic)
-	p.flushSTT(domain.SourceSystem)
-	p.emitStatus()
-	p.emit(domain.Event{Type: domain.EventInfo, Message: "Захват остановлен (panic)"})
-}
-
 // TakeScreenshot делает кадр и кладёт его в буфер.
 func (p *Phantom) TakeScreenshot() {
 	if p.capture == nil {
@@ -346,6 +409,8 @@ func (p *Phantom) ClearBuffer() {
 	p.buffer = nil
 	p.mu.Unlock()
 	p.emit(domain.Event{Type: domain.EventScreenshotClear, Count: 0})
+	// Сбрасываем и метку "+N" (контекст loopback у последнего скриншота).
+	p.emit(domain.Event{Type: domain.EventScreenshotContext, Origin: domain.OriginScreenshot, Count: 0})
 }
 
 // BufferSnapshot возвращает копию буфера.
@@ -412,6 +477,14 @@ func (p *Phantom) HandleCommand(ev domain.Event) {
 		if !p.SetContext(ev.Context) {
 			p.emit(domain.Event{Type: domain.EventError, Message: "неизвестный контекст: " + ev.Context})
 		}
+	case domain.CmdResetContext:
+		p.ResetContext()
+	case domain.CmdShutdown:
+		logger.Info("Phantom: получена команда shutdown — завершаю сервер")
+		p.emit(domain.Event{Type: domain.EventInfo, Message: "сервер завершает работу"})
+		if p.onShutdown != nil {
+			go p.onShutdown()
+		}
 	default:
 		p.emit(domain.Event{Type: domain.EventError, Message: "неизвестная команда: " + ev.Command})
 	}
@@ -477,15 +550,32 @@ func (p *Phantom) onTranscript(source domain.Source, text string, final bool) {
 func (p *Phantom) dialogIDFor(origin domain.Origin) uint64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.dialogMain == 0 {
-		base := uint64(time.Now().Unix()) * 1000
-		p.dialogMain = base + 1
-		p.dialogLoop = base + 2
-	}
+	// Наносекунды — чтобы после сброса гарантированно получился новый dialogID.
+	base := uint64(time.Now().UnixNano())
 	if origin == domain.OriginLoopback {
+		if p.dialogLoop == 0 {
+			p.dialogLoop = base + 2
+		}
 		return p.dialogLoop
 	}
+	if p.dialogMain == 0 {
+		p.dialogMain = base + 1
+	}
 	return p.dialogMain
+}
+
+// resetDialogFor сбрасывает dialogID канала, чтобы следующий запрос ушёл в
+// новый диалог. Применяется после ошибки модели, когда старый респондент
+// «залип» и перестаёт отвечать. История (recent) сохраняется — она
+// подмешивается в промпт.
+func (p *Phantom) resetDialogFor(origin domain.Origin) {
+	p.mu.Lock()
+	if origin == domain.OriginLoopback {
+		p.dialogLoop = 0
+	} else {
+		p.dialogMain = 0
+	}
+	p.mu.Unlock()
 }
 
 // submit ставит запрос в очередь канала. mic — высокий приоритет в основном
@@ -561,11 +651,16 @@ func (p *Phantom) executeRequest(req pendingReq) {
 	}
 	dialogID := p.dialogIDFor(req.origin)
 
+	// Маркер старта: клиент (телефон) сразу переключается на канал ответа.
+	p.emit(domain.Event{Type: domain.EventRequestStarted, Origin: req.origin, RequestID: req.requestID})
+
 	if di, ok := p.model.(interface {
 		EnsureDialog(userID uint32, dialogID uint64) error
 	}); ok {
 		if err := di.EnsureDialog(p.cfg.UID, dialogID); err != nil {
 			p.emit(domain.Event{Type: domain.EventError, Message: fmt.Sprintf("инициализация диалога: %v", err), Origin: req.origin, RequestID: req.requestID})
+			// Диалог/респондент сломан — пересоздадим при следующем запросе.
+			p.resetDialogFor(req.origin)
 			return
 		}
 	}
@@ -602,7 +697,12 @@ func (p *Phantom) executeRequest(req pendingReq) {
 		return nil
 	}, req.files...)
 	if err != nil {
-		p.emit(domain.Event{Type: domain.EventError, Message: fmt.Sprintf("модель: %v", err), Origin: req.origin, RequestID: req.requestID})
+		msg := sanitizeError(err.Error())
+		logger.Error("Phantom: ошибка модели (origin=%s): %s", req.origin, msg)
+		p.emit(domain.Event{Type: domain.EventError, Message: "модель: " + msg, Origin: req.origin, RequestID: req.requestID})
+		// Сессия могла «залипнуть» на сломанном респонденте — сбрасываем
+		// dialogID канала, чтобы следующий запрос продолжил работу с новым.
+		p.resetDialogFor(req.origin)
 		return
 	}
 	finalMsg := extractAssistantMessage(acc.String())
@@ -673,6 +773,41 @@ func (p *Phantom) composePromptWith(extra, instruction string) string {
 		return "Проанализируй приложенные изображения и помоги."
 	}
 	return b.String()
+}
+
+// loopbackTurns возвращает последние n реплик собеседника (loopback)
+// в хронологическом порядке.
+func (p *Phantom) loopbackTurns(n int) []dialogTurn {
+	if n <= 0 {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]dialogTurn, 0, n)
+	for i := len(p.recent) - 1; i >= 0 && len(out) < n; i-- {
+		if p.recent[i].source == domain.SourceSystem {
+			out = append(out, p.recent[i])
+		}
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out
+}
+
+// base64Re находит длинные base64/hex-последовательности (напр. data-URI картинок).
+var base64Re = regexp.MustCompile(`[A-Za-z0-9+/]{100,}={0,2}`)
+
+// sanitizeError вырезает огромные base64-полотна из текста ошибки провайдера
+// (API часто эхом возвращает тело запроса с data-URI) и ограничивает длину,
+// чтобы не гнать мегабайты на телефон по WebSocket.
+func sanitizeError(s string) string {
+	s = base64Re.ReplaceAllString(s, "<data>")
+	const max = 600
+	if len(s) > max {
+		s = s[:max] + "…"
+	}
+	return s
 }
 
 // extractAssistantMessage достаёт поле message из JSON-ответа air-common
@@ -822,6 +957,29 @@ func (p *Phantom) SendScreenshots(extra string) {
 		Type:    domain.EventInfo,
 		Message: fmt.Sprintf("отправлено в ИИ скриншотов: %d", len(files)),
 		Count:   len(files),
+	})
+
+	// Контекст последних реплик собеседника (loopback) — по настройке.
+	var ctxTurns []dialogTurn
+	if n := p.cfg.ScreenshotContextMessages; n > 0 {
+		ctxTurns = p.loopbackTurns(n)
+	}
+	if len(ctxTurns) > 0 {
+		var b strings.Builder
+		b.WriteString("Контекст последних реплик собеседника (loopback):")
+		for _, t := range ctxTurns {
+			b.WriteString("\nСобеседник: ")
+			b.WriteString(t.text)
+		}
+		extra = b.String() + "\n\n" + extra
+		logger.Info("Phantom: скриншоты + контекст loopback (%d реплик)", len(ctxTurns))
+	}
+	// Всегда сообщаем клиенту число приложенных реплик (0 — сбросить значок "+N").
+	p.emit(domain.Event{
+		Type:    domain.EventScreenshotContext,
+		Origin:  domain.OriginScreenshot,
+		Message: fmt.Sprintf("скриншот с контекстом loopback: %d", len(ctxTurns)),
+		Count:   len(ctxTurns),
 	})
 
 	// Буфер очищаем сразу (UI), но файлы удаляем только после запроса:

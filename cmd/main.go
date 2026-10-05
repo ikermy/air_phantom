@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"air_phantom/internal/app"
+	"air_phantom/internal/console"
 	"air_phantom/internal/domain"
 	"air_phantom/internal/env"
 
@@ -18,6 +19,9 @@ import (
 )
 
 func main() {
+	// В обычном режиме (windowsgui) консоли нет — создаём её, чтобы показать QR.
+	console.EnsureVisible()
+
 	configPath := flag.String("config", "", "путь к конфигурации (по умолчанию config/phantom.yml)")
 	envFile := flag.String("env", ".env", "путь к файлу с секретами (.env)")
 	testMode := flag.Bool("test", false, "тестовый режим: ответы в консоль, без телефона")

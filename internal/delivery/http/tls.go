@@ -24,7 +24,7 @@ func LoadOrGenerateCert(dir string, hosts []string) (tls.Certificate, error) {
 
 	if _, err := os.Stat(certPath); err == nil {
 		if _, err := os.Stat(keyPath); err == nil {
-			if cert, err := tls.LoadX509KeyPair(certPath, keyPath); err == nil {
+			if cert, err := tls.LoadX509KeyPair(certPath, keyPath); err == nil && certCoversHosts(cert, hosts) {
 				return cert, nil
 			}
 		}
@@ -79,21 +79,65 @@ func LoadOrGenerateCert(dir string, hosts []string) (tls.Certificate, error) {
 	return tls.X509KeyPair(certPEM, keyPEM)
 }
 
-// LocalIPs возвращает все не-loopback IPv4-адреса машины.
-func LocalIPs() []string {
-	var ips []string
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return ips
+// certCoversHosts проверяет, что все переданные IP/имена входят в SAN сертификата.
+func certCoversHosts(cert tls.Certificate, hosts []string) bool {
+	if len(cert.Certificate) == 0 {
+		return false
 	}
-	for _, a := range addrs {
-		ipnet, ok := a.(*net.IPNet)
-		if !ok || ipnet.IP.IsLoopback() {
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		return false
+	}
+	ips := make(map[string]bool, len(leaf.IPAddresses))
+	for _, ip := range leaf.IPAddresses {
+		ips[ip.String()] = true
+	}
+	dns := make(map[string]bool, len(leaf.DNSNames))
+	for _, n := range leaf.DNSNames {
+		dns[n] = true
+	}
+	for _, h := range hosts {
+		if h == "" {
 			continue
 		}
-		if v4 := ipnet.IP.To4(); v4 != nil {
-			ips = append(ips, v4.String())
+		if ip := net.ParseIP(h); ip != nil {
+			if !ips[ip.String()] {
+				return false
+			}
+		} else if !dns[h] {
+			return false
 		}
 	}
-	return ips
+	return true
+}
+
+// LocalIPs возвращает пригодные для подключения IPv4-адреса машины.
+// Исключаются loopback и link-local (169.254.0.0/16, APIPA) адреса;
+// приватные LAN-адреса (192.168/10/172.16) идут первыми.
+func LocalIPs() []string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	var private, other []string
+	for _, a := range addrs {
+		ipnet, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip := ipnet.IP
+		if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
+			continue
+		}
+		v4 := ip.To4()
+		if v4 == nil {
+			continue
+		}
+		if v4.IsPrivate() {
+			private = append(private, v4.String())
+		} else {
+			other = append(other, v4.String())
+		}
+	}
+	return append(private, other...)
 }

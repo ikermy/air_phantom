@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
+	"air_phantom/internal/console"
 	"air_phantom/internal/db"
 	httpd "air_phantom/internal/delivery/http"
 	"air_phantom/internal/domain"
@@ -34,7 +36,8 @@ type App struct {
 	Hub     *phantom.Hub
 	Server  *httpd.Server
 
-	exit chan struct{}
+	baseLogingDone chan struct{} // Разрешает отображать QR код после всех базовых логов
+	exit           chan struct{}
 }
 
 // New собирает зависимости приложения.
@@ -43,10 +46,11 @@ func New(parent context.Context, cfg *domain.Config) *App {
 	metrics.Register()
 
 	a := &App{
-		ctx:    ctx,
-		cancel: cancel,
-		cfg:    cfg,
-		exit:   make(chan struct{}),
+		ctx:            ctx,
+		cancel:         cancel,
+		cfg:            cfg,
+		baseLogingDone: make(chan struct{}),
+		exit:           make(chan struct{}),
 	}
 
 	sinks := []phantom.Sink{}
@@ -98,9 +102,33 @@ func New(parent context.Context, cfg *domain.Config) *App {
 		logger.Warn("DB_HOST не задан: vision/STT недоступны, работают хоткеи, скриншоты и консоль")
 	}
 
-	ph := phantom.New(ctx, cfg, engines, sinks...)
+	ph := phantom.New(ctx, cfg, engines, a.baseLogingDone, sinks...)
 	hub := phantom.NewHub(ph, cfg.Server.Token)
 	ph.AddSink(hub)
+	// В обычном режиме окно с QR скрывается, как только телефон подключился,
+	// и возвращается при отключении (чтобы можно было отсканировать заново).
+	// В тестовом режиме консоль остаётся видимой — в неё идут ответы модели.
+	if !cfg.TestMode {
+		var (
+			cmu       sync.Mutex
+			showTimer *time.Timer
+		)
+		hub.SetOnConnChange(func(n int) {
+			cmu.Lock()
+			defer cmu.Unlock()
+			if showTimer != nil {
+				showTimer.Stop()
+				showTimer = nil
+			}
+			if n > 0 {
+				console.Hide()
+				return
+			}
+			showTimer = time.AfterFunc(2*time.Second, console.Show)
+		})
+	}
+	// Завершение приложения-клиента (X → подтверждение) гасит и сервер.
+	ph.SetOnShutdown(cancel)
 
 	a.Phantom = ph
 	a.Hub = hub
@@ -240,13 +268,22 @@ func (a *App) Run() {
 		logger.Fatal("Phantom: ошибка запуска: %v", err)
 	}
 
+	logger.Info("HTTP: сервер слушает %s", a.cfg.Server.Addr)
 	go func() {
 		if err := a.Server.ListenAndServe(a.ctx); err != nil && a.ctx.Err() == nil {
 			logger.Error("HTTP-сервер остановлен: %v", err)
 		}
 	}()
 
-	go a.Server.WriteQRToConsole()
+	go func() {
+		// Вывод всех логов завершён печатаем QR код
+		<-a.baseLogingDone
+		// При повторном создании консоли (после отключения телефона) заново
+		// печатаем QR, чтобы можно было отсканировать ссылку снова.
+		console.SetOnShow(a.Server.WriteQRToConsole)
+		// QR печатаем последним и синхронно, чтобы он не «уезжал» вверх логами.
+		a.Server.WriteQRToConsole()
+	}()
 
 	go func() {
 		<-a.ctx.Done()

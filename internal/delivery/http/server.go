@@ -58,12 +58,11 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		_ = srv.Shutdown(shutCtx)
 	}()
 
-	url := s.publicURL()
-	logger.Info("HTTP: сервер слушает %s", s.cfg.Server.Addr)
-	logger.Info("HTTP: адрес для телефона: %s", url)
-
 	if s.cfg.Server.TLS {
 		hosts := append(LocalIPs(), "localhost")
+		if h := s.cfg.Server.Host; h != "" {
+			hosts = append(hosts, h)
+		}
 		cert, err := LoadOrGenerateCert(filepath.Join("config", "certs"), hosts)
 		if err != nil {
 			return err
@@ -132,9 +131,12 @@ func (s *Server) publicURL() string {
 	if err != nil {
 		port = "8090"
 	}
-	host := "localhost"
-	if ips := LocalIPs(); len(ips) > 0 {
-		host = ips[0]
+	host := s.cfg.Server.Host
+	if host == "" {
+		host = "localhost"
+		if ips := LocalIPs(); len(ips) > 0 {
+			host = ips[0]
+		}
 	}
 	q := s.cfg.Server.Token
 	return fmt.Sprintf("%s://%s:%s/?token=%s", scheme, host, port, q)

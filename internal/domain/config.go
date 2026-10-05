@@ -32,11 +32,16 @@ type Config struct {
 	LoopbackPrompt string `yaml:"loopback_prompt"`
 	// TextPrompt — текстовые запросы/команды с телефона.
 	TextPrompt string `yaml:"text_prompt"`
+	// ScreenshotContextMessages — сколько последних реплик loopback подмешивать
+	// в промпт при отправке скриншотов (0 — только системный промпт/буфер).
+	ScreenshotContextMessages int `yaml:"screenshot_context_messages"`
 }
 
 type ServerConfig struct {
-	Addr  string `yaml:"addr"`
-	TLS   bool   `yaml:"tls"`
+	Addr string `yaml:"addr"`
+	TLS  bool   `yaml:"tls"`
+	// Host — внешний адрес (IP/имя), попадающий в QR-ссылку. Пусто — определяется автоматически.
+	Host  string `yaml:"host"`
 	Token string `yaml:"token"`
 }
 
@@ -61,7 +66,14 @@ type HotkeysConfig struct {
 	Screenshot      string `yaml:"screenshot"`
 	SendScreenshots string `yaml:"send_screenshots"`
 	ClearBuffer     string `yaml:"clear_buffer"`
-	Panic           string `yaml:"panic"`
+	ScrollUp        string `yaml:"scroll_up"`
+	ScrollDown      string `yaml:"scroll_down"`
+	NavPrev         string `yaml:"nav_prev"`
+	NavNext         string `yaml:"nav_next"`
+	TabPrev         string `yaml:"tab_prev"`
+	TabNext         string `yaml:"tab_next"`
+	ResetContext    string `yaml:"reset_context"`
+	SendSelection   string `yaml:"send_selection"`
 }
 
 type ContextConfig struct {
@@ -180,8 +192,22 @@ func (c *Config) Hotkey(key string) string {
 		v = c.Hotkeys.SendScreenshots
 	case HotkeyClearBuffer:
 		v = c.Hotkeys.ClearBuffer
-	case HotkeyPanic:
-		v = c.Hotkeys.Panic
+	case HotkeyScrollUp:
+		v = c.Hotkeys.ScrollUp
+	case HotkeyScrollDown:
+		v = c.Hotkeys.ScrollDown
+	case HotkeyNavPrev:
+		v = c.Hotkeys.NavPrev
+	case HotkeyNavNext:
+		v = c.Hotkeys.NavNext
+	case HotkeyTabPrev:
+		v = c.Hotkeys.TabPrev
+	case HotkeyTabNext:
+		v = c.Hotkeys.TabNext
+	case HotkeyResetContext:
+		v = c.Hotkeys.ResetContext
+	case HotkeySendSelection:
+		v = c.Hotkeys.SendSelection
 	}
 	if v == "" {
 		v = defaultHotkeys[key]
