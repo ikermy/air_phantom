@@ -15,13 +15,13 @@ import (
 	"air_phantom/internal/metrics"
 	"air_phantom/internal/phantom"
 
-	"github.com/ikermy/air-common/pkg/comdb"
-	"github.com/ikermy/air-common/pkg/crypto"
-	"github.com/ikermy/air-common/pkg/model"
-	"github.com/ikermy/air-common/pkg/model/google"
-	"github.com/ikermy/air-common/pkg/model/mistral"
-	"github.com/ikermy/air-common/pkg/model/openai"
-	"github.com/ikermy/air-common/pkg/rpc"
+	"github.com/ikermy/air-common/v2/pkg/comdb"
+	"github.com/ikermy/air-common/v2/pkg/crypto"
+	"github.com/ikermy/air-common/v2/pkg/model"
+	"github.com/ikermy/air-common/v2/pkg/model/google"
+	"github.com/ikermy/air-common/v2/pkg/model/mistral"
+	"github.com/ikermy/air-common/v2/pkg/model/openai"
+	"github.com/ikermy/air-common/v2/pkg/rpc"
 	"github.com/ikermy/air-logger/v2/pkg/logger"
 )
 
@@ -144,21 +144,21 @@ type routerEngine struct {
 	db     *db.DB
 }
 
-func (e *routerEngine) RequestStreaming(userID uint32, dialogID uint64, text string, onDelta func(delta string, done bool) error, files ...model.FileUpload) error {
+func (e *routerEngine) RequestStreaming(userID uint64, dialogID uint64, text string, onDelta func(delta string, done bool) error, files ...model.FileUpload) error {
 	return e.router.RequestStreaming(userID, dialogID, text, onDelta, files...)
 }
 
-func (e *routerEngine) TranscribeAudio(userID uint32, audioData []byte, fileName string) (string, error) {
+func (e *routerEngine) TranscribeAudio(userID uint64, audioData []byte, fileName string) (string, error) {
 	return e.router.TranscribeAudio(userID, audioData, fileName)
 }
 
 // StartRealtimeTranscription запускает realtime-сессию «только распознавание».
 // Если провайдер не поддерживает такой режим — возвращает ошибку (откат на batch).
-func (e *routerEngine) StartRealtimeTranscription(userID uint32, dialogID, respId uint64) error {
+func (e *routerEngine) StartRealtimeTranscription(userID uint64, dialogID, respId uint64) error {
 	return e.router.StartRealtimeTranscription(userID, dialogID, respId)
 }
 
-func (e *routerEngine) SendRealtimeAudio(userID uint32, respId uint64, pcm16 []byte) error {
+func (e *routerEngine) SendRealtimeAudio(userID uint64, respId uint64, pcm16 []byte) error {
 	rp, ok := e.router.GetRealtimeProvider(userID)
 	if !ok {
 		return fmt.Errorf("realtime-провайдер недоступен для userID=%d", userID)
@@ -166,7 +166,7 @@ func (e *routerEngine) SendRealtimeAudio(userID uint32, respId uint64, pcm16 []b
 	return rp.SendRealtimeAudio(respId, pcm16)
 }
 
-func (e *routerEngine) SubscribeRealtimeEvents(userID uint32, respId uint64) (<-chan model.RealtimeEvent, error) {
+func (e *routerEngine) SubscribeRealtimeEvents(userID uint64, respId uint64) (<-chan model.RealtimeEvent, error) {
 	rp, ok := e.router.GetRealtimeProvider(userID)
 	if !ok {
 		return nil, fmt.Errorf("realtime-провайдер недоступен для userID=%d", userID)
@@ -174,7 +174,7 @@ func (e *routerEngine) SubscribeRealtimeEvents(userID uint32, respId uint64) (<-
 	return rp.SubscribeEvents(respId)
 }
 
-func (e *routerEngine) UnsubscribeRealtimeEvents(userID uint32, respId uint64, sub <-chan model.RealtimeEvent) {
+func (e *routerEngine) UnsubscribeRealtimeEvents(userID uint64, respId uint64, sub <-chan model.RealtimeEvent) {
 	if rp, ok := e.router.GetRealtimeProvider(userID); ok {
 		rp.UnsubscribeEvents(respId, sub)
 	}
@@ -186,7 +186,7 @@ func (e *routerEngine) CloseRealtimeSession(respId uint64) {
 
 // EnsureDialog регистрирует респондента air-common для dialogID, чтобы
 // RequestStreaming мог определить провайдера диалога.
-func (e *routerEngine) EnsureDialog(userID uint32, dialogID uint64) error {
+func (e *routerEngine) EnsureDialog(userID uint64, dialogID uint64) error {
 	rec, err := e.db.GetActiveModel(userID)
 	if err != nil {
 		return err
@@ -204,7 +204,7 @@ func (e *routerEngine) EnsureDialog(userID uint32, dialogID uint64) error {
 
 // verifyModel логирует активную модель и состояние API-ключа (без раскрытия секрета).
 // Читает ключ через ту же обёртку MasterKey, что и роутер. Возвращает true, если ключ пригоден.
-func verifyModel(ctx context.Context, d *db.DB, uid uint32, mkProvider model.MasterKeyProvider) bool {
+func verifyModel(ctx context.Context, d *db.DB, uid uint64, mkProvider model.MasterKeyProvider) bool {
 	m, err := d.GetActiveModel(uid)
 	if err != nil {
 		logger.Error("Проверка модели: %v", err)

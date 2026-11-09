@@ -7,7 +7,7 @@ import (
 
 	"air_phantom/internal/domain"
 
-	"github.com/ikermy/air-common/pkg/model"
+	"github.com/ikermy/air-common/v2/pkg/model"
 	"github.com/ikermy/air-logger/v2/pkg/logger"
 )
 
@@ -21,7 +21,7 @@ const realtimeDebounce = 900 * time.Millisecond
 // вернёт ошибку на Start — тогда ядро использует batch-STT (stt.go).
 type RealtimeSTT struct {
 	model        Model
-	uid          uint32
+	uid uint64
 	onTranscript func(source domain.Source, text string, final bool)
 
 	mu       sync.Mutex
@@ -36,7 +36,7 @@ type rtSTTSession struct {
 }
 
 // NewRealtimeSTT создаёт менеджер realtime-сессий.
-func NewRealtimeSTT(m Model, uid uint32, onTranscript func(domain.Source, string, bool)) *RealtimeSTT {
+func NewRealtimeSTT(m Model, uid uint64, onTranscript func(domain.Source, string, bool)) *RealtimeSTT {
 	return &RealtimeSTT{
 		model:        m,
 		uid:          uid,
@@ -127,6 +127,7 @@ func (r *RealtimeSTT) consume(s *rtSTTSession) {
 		case ev, ok := <-s.sub:
 			if !ok {
 				timer.Stop()
+				r.remove(s)
 				return
 			}
 			switch ev.Type {
@@ -162,6 +163,37 @@ func (r *RealtimeSTT) consume(s *rtSTTSession) {
 			finish(buf.String())
 		}
 	}
+}
+
+// remove убирает завершившуюся сессию источника, если она всё ещё текущая.
+// Пока сессия оставалась в map, Active возвращал true, onAudio бесконечно слал
+// аудио в мёртвый respId и не падал на batch-STT — источник «замолкал».
+func (r *RealtimeSTT) remove(s *rtSTTSession) {
+	r.mu.Lock()
+	removed := r.sessions[s.source] == s
+	if removed {
+		delete(r.sessions, s.source)
+	}
+	r.mu.Unlock()
+	if removed {
+		r.model.CloseRealtimeSession(s.respId)
+	}
+}
+
+// Stop завершает realtime-сессию одного источника (например, при выключении
+// loopback). Нужен, чтобы при повторном включении поднять свежую сессию: пока
+// loopback выключен, серверная сессия «остывает» по idle-таймауту, но канал
+// подписки при этом может не закрыться — тогда Send шлёт аудио впустую.
+func (r *RealtimeSTT) Stop(source domain.Source) {
+	r.mu.Lock()
+	s := r.sessions[source]
+	delete(r.sessions, source)
+	r.mu.Unlock()
+	if s == nil {
+		return
+	}
+	r.model.UnsubscribeRealtimeEvents(r.uid, s.respId, s.sub)
+	r.model.CloseRealtimeSession(s.respId)
 }
 
 // Close завершает все realtime-сессии.

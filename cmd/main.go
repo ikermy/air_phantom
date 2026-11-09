@@ -13,8 +13,8 @@ import (
 	"air_phantom/internal/domain"
 	"air_phantom/internal/env"
 
-	"github.com/ikermy/air-common/pkg/com"
-	"github.com/ikermy/air-common/pkg/mode"
+	"github.com/ikermy/air-common/v2/pkg/com"
+	"github.com/ikermy/air-common/v2/pkg/mode"
 	"github.com/ikermy/air-logger/v2/pkg/logger"
 )
 
@@ -95,8 +95,8 @@ func applyEnv(cfg *domain.Config) {
 		cfg.Server.Token = v
 	}
 	if v := env.Get("PHANTOM_UID"); v != "" {
-		if n, err := strconv.ParseUint(v, 10, 32); err == nil {
-			cfg.UID = uint32(n)
+		if n, err := strconv.ParseUint(v, 10, 64); err == nil {
+			cfg.UID = n
 		}
 	}
 	if v := env.Get("PHANTOM_MIC_DEVICE"); v != "" {

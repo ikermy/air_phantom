@@ -21,7 +21,7 @@ const wavMimeType = "audio/wav"
 // MVP: batch-режим (после сегмента). Realtime-STT — следующий этап.
 type STT struct {
 	model    Model
-	uid      uint32
+	uid uint64
 	onResult func(source domain.Source, text string, final bool)
 
 	mu      sync.Mutex
@@ -39,7 +39,7 @@ type segmenter struct {
 }
 
 // NewSTT создаёт распознаватель.
-func NewSTT(m Model, uid uint32, onResult func(domain.Source, string, bool)) *STT {
+func NewSTT(m Model, uid uint64, onResult func(domain.Source, string, bool)) *STT {
 	return &STT{
 		model:    m,
 		uid:      uid,

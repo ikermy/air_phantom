@@ -15,21 +15,21 @@ import (
 
 	"air_phantom/internal/domain"
 
-	"github.com/ikermy/air-common/pkg/model"
+	"github.com/ikermy/air-common/v2/pkg/model"
 	"github.com/ikermy/air-logger/v2/pkg/logger"
 )
 
 // Model — минимальный контракт air-common, нужный ядру.
 type Model interface {
-	RequestStreaming(userID uint32, dialogID uint64, text string, onDelta func(delta string, done bool) error, files ...model.FileUpload) error
-	TranscribeAudio(userID uint32, audioData []byte, fileName string) (string, error)
+	RequestStreaming(userID uint64, dialogID uint64, text string, onDelta func(delta string, done bool) error, files ...model.FileUpload) error
+	TranscribeAudio(userID uint64, audioData []byte, fileName string) (string, error)
 
 	// Realtime STT (только распознавание). Может не поддерживаться провайдером —
 	// тогда StartRealtimeTranscription возвращает ошибку, и ядро откатывается на batch.
-	StartRealtimeTranscription(userID uint32, dialogID, respId uint64) error
-	SendRealtimeAudio(userID uint32, respId uint64, pcm16 []byte) error
-	SubscribeRealtimeEvents(userID uint32, respId uint64) (<-chan model.RealtimeEvent, error)
-	UnsubscribeRealtimeEvents(userID uint32, respId uint64, sub <-chan model.RealtimeEvent)
+	StartRealtimeTranscription(userID uint64, dialogID, respId uint64) error
+	SendRealtimeAudio(userID uint64, respId uint64, pcm16 []byte) error
+	SubscribeRealtimeEvents(userID uint64, respId uint64) (<-chan model.RealtimeEvent, error)
+	UnsubscribeRealtimeEvents(userID uint64, respId uint64, sub <-chan model.RealtimeEvent)
 	CloseRealtimeSession(respId uint64)
 }
 
@@ -77,10 +77,11 @@ type Phantom struct {
 	onShutdown func()
 }
 
-// dialogTurn — одна распознанная реплика диалога.
+// dialogTurn — одна реплика диалога: либо распознанная речь, либо ответ ИИ.
 type dialogTurn struct {
-	source domain.Source
-	text   string
+	source    domain.Source
+	text      string
+	assistant bool // true — ответ ИИ (подмешивается в контекст loopback)
 }
 
 // pendingReq — запрос к модели, поставленный в очередь канала.
@@ -359,10 +360,28 @@ func (p *Phantom) ToggleLoopback() {
 	if p.audio != nil {
 		p.audio.SetEnabled(domain.SourceSystem, v)
 	}
+	// Realtime-сессия loopback не переживает длительную паузу: поднимаем её
+	// заново при каждом включении, а при выключении закрываем.
+	if p.rtSTT != nil {
+		if v {
+			p.restartRealtime(domain.SourceSystem)
+		} else {
+			p.rtSTT.Stop(domain.SourceSystem)
+		}
+	}
 	if !v {
 		p.flushSTT(domain.SourceSystem)
 	}
 	p.emitStatus()
+}
+
+// restartRealtime пересоздаёт realtime-сессию источника с новым respId.
+func (p *Phantom) restartRealtime(source domain.Source) {
+	p.rtSTT.Stop(source)
+	id := uint64(time.Now().UnixNano()) + uint64(srcID(source))
+	if err := p.rtSTT.Start(source, id, id); err != nil {
+		logger.Warn("RealtimeSTT (%s): перезапуск не удался, использую batch: %v", source, err)
+	}
 }
 
 // flushSTT принудительно завершает сегмент источника (только для batch-STT).
@@ -528,12 +547,7 @@ func (p *Phantom) onTranscript(source domain.Source, text string, final bool) {
 	p.emit(domain.Event{Type: domain.EventSTT, Source: source, Text: text, Final: final})
 	if final && strings.TrimSpace(text) != "" {
 		// Запоминаем реплику в общий буфер диалога (для контекста всех каналов).
-		p.mu.Lock()
-		p.recent = append(p.recent, dialogTurn{source: source, text: text})
-		if len(p.recent) > 8 {
-			p.recent = p.recent[len(p.recent)-8:]
-		}
-		p.mu.Unlock()
+		p.addRecent(dialogTurn{source: source, text: text})
 
 		// Отвечаем на распознанный вопрос. mic — основной диалог с приоритетом,
 		// loopback — отдельный диалог (параллельно, не блокирует основной поток).
@@ -543,6 +557,16 @@ func (p *Phantom) onTranscript(source domain.Source, text string, final bool) {
 			p.submit(domain.OriginLoopback, p.composePromptWith("", p.cfg.LoopbackPrompt), nil, nil)
 		}
 	}
+}
+
+// addRecent добавляет реплику в общий буфер диалога, удерживая последние 8.
+func (p *Phantom) addRecent(t dialogTurn) {
+	p.mu.Lock()
+	p.recent = append(p.recent, t)
+	if len(p.recent) > 8 {
+		p.recent = p.recent[len(p.recent)-8:]
+	}
+	p.mu.Unlock()
 }
 
 // dialogIDFor возвращает dialogID для канала: общий для mic/screenshot/text,
@@ -655,7 +679,7 @@ func (p *Phantom) executeRequest(req pendingReq) {
 	p.emit(domain.Event{Type: domain.EventRequestStarted, Origin: req.origin, RequestID: req.requestID})
 
 	if di, ok := p.model.(interface {
-		EnsureDialog(userID uint32, dialogID uint64) error
+		EnsureDialog(userID uint64, dialogID uint64) error
 	}); ok {
 		if err := di.EnsureDialog(p.cfg.UID, dialogID); err != nil {
 			p.emit(domain.Event{Type: domain.EventError, Message: fmt.Sprintf("инициализация диалога: %v", err), Origin: req.origin, RequestID: req.requestID})
@@ -710,6 +734,12 @@ func (p *Phantom) executeRequest(req pendingReq) {
 	if strings.TrimSpace(finalMsg) == "" && !emitted {
 		return
 	}
+	// Ответы ИИ (mic/screenshot/text) подмешиваем в общий буфер диалога, чтобы
+	// loopback видел, что ассистент уже отвечал. Свои же ответы loopback не
+	// добавляем — иначе контекст зацикливается сам на себе.
+	if s := strings.TrimSpace(finalMsg); s != "" && req.origin != domain.OriginLoopback {
+		p.addRecent(dialogTurn{text: s, assistant: true})
+	}
 	p.emit(domain.Event{Type: domain.EventAnswerDone, Message: finalMsg, Origin: req.origin, RequestID: req.requestID})
 }
 
@@ -752,7 +782,10 @@ func (p *Phantom) composePromptWith(extra, instruction string) string {
 		b.WriteString("\n\nПоследние реплики диалога:")
 		for _, t := range recent {
 			role := "Пользователь"
-			if t.source == domain.SourceSystem {
+			switch {
+			case t.assistant:
+				role = "Ассистент"
+			case t.source == domain.SourceSystem:
 				role = "Собеседник"
 			}
 			b.WriteString("\n")

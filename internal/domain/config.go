@@ -15,7 +15,7 @@ type Config struct {
 	// Source — путь к фактически загруженному файлу ("" — значения по умолчанию).
 	Source   string          `yaml:"-"`
 	TestMode bool            `yaml:"test_mode"`
-	UID      uint32          `yaml:"uid"`
+	UID uint64          `yaml:"uid"`
 	Language string          `yaml:"language"`
 	Server   ServerConfig    `yaml:"server"`
 	Audio    AudioConfig     `yaml:"audio"`
