@@ -60,7 +60,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 
 	if s.cfg.Server.TLS {
 		hosts := append(LocalIPs(), "localhost")
-		if h := s.cfg.Server.Host; h != "" {
+		if h := s.publicHost(); h != "" && h != "localhost" {
 			hosts = append(hosts, h)
 		}
 		cert, err := LoadOrGenerateCert(filepath.Join("config", "certs"), hosts)
@@ -131,15 +131,35 @@ func (s *Server) publicURL() string {
 	if err != nil {
 		port = "8090"
 	}
-	host := s.cfg.Server.Host
-	if host == "" {
-		host = "localhost"
-		if ips := LocalIPs(); len(ips) > 0 {
-			host = ips[0]
-		}
-	}
+	host := s.publicHost()
 	q := s.cfg.Server.Token
 	return fmt.Sprintf("%s://%s:%s/?token=%s", scheme, host, port, q)
+}
+
+// publicHost возвращает адрес для QR-ссылки. Явно заданный IP используется,
+// только если он реально принадлежит этой машине (иначе он устарел — например,
+// сменился DHCP-адрес); в этом случае берётся актуальный LAN-адрес.
+// DNS-имя из конфига используется как есть.
+func (s *Server) publicHost() string {
+	host := strings.TrimSpace(s.cfg.Server.Host)
+	if host != "" {
+		if net.ParseIP(host) == nil {
+			return host
+		}
+		for _, ip := range LocalIPs() {
+			if ip == host {
+				return host
+			}
+		}
+		logger.Warn("server.host=%s не принадлежит этой машине — использую реальный LAN-адрес", host)
+	}
+	if ip := PickPrimaryIP(); ip != "" {
+		return ip
+	}
+	if ips := LocalIPs(); len(ips) > 0 {
+		return ips[0]
+	}
+	return "localhost"
 }
 
 // WriteQRToConsole печатает ASCII QR и ссылку в лог.

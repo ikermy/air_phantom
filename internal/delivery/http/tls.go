@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -111,33 +112,132 @@ func certCoversHosts(cert tls.Certificate, hosts []string) bool {
 	return true
 }
 
-// LocalIPs возвращает пригодные для подключения IPv4-адреса машины.
-// Исключаются loopback и link-local (169.254.0.0/16, APIPA) адреса;
-// приватные LAN-адреса (192.168/10/172.16) идут первыми.
-func LocalIPs() []string {
-	addrs, err := net.InterfaceAddrs()
+// virtualIfaceMarkers — подстроки имён виртуальных адаптеров (WSL/Hyper-V/
+// Docker/VM/VPN). Их адреса не годятся для подключения телефона из LAN, поэтому
+// при выборе адреса для QR они идут в последнюю очередь.
+var virtualIfaceMarkers = []string{
+	"vethernet", "wsl", "hyper-v", "docker", "virtualbox", "vmware",
+	"veth", "br-", "tailscale", "zerotier", "wireguard", "tun", "tap", "vpn",
+}
+
+type ifaceAddr struct {
+	ip      string
+	iface   string
+	virtual bool
+	private bool
+}
+
+// usableAddrs возвращает все пригодные для подключения IPv4-адреса машины
+// с признаками виртуальности и приватности.
+func usableAddrs() []ifaceAddr {
+	ifaces, err := net.Interfaces()
 	if err != nil {
 		return nil
 	}
-	var private, other []string
-	for _, a := range addrs {
-		ipnet, ok := a.(*net.IPNet)
-		if !ok {
+	var out []ifaceAddr
+	for _, ifi := range ifaces {
+		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		ip := ipnet.IP
-		if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
+		addrs, err := ifi.Addrs()
+		if err != nil {
 			continue
 		}
-		v4 := ip.To4()
-		if v4 == nil {
-			continue
-		}
-		if v4.IsPrivate() {
-			private = append(private, v4.String())
-		} else {
-			other = append(other, v4.String())
+		virtual := isVirtualIface(ifi.Name)
+		for _, a := range addrs {
+			ipnet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip := ipnet.IP
+			if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
+				continue
+			}
+			v4 := ip.To4()
+			if v4 == nil {
+				continue
+			}
+			out = append(out, ifaceAddr{
+				ip:      v4.String(),
+				iface:   ifi.Name,
+				virtual: virtual,
+				private: v4.IsPrivate(),
+			})
 		}
 	}
-	return append(private, other...)
+	return out
+}
+
+func isVirtualIface(name string) bool {
+	n := strings.ToLower(name)
+	for _, m := range virtualIfaceMarkers {
+		if strings.Contains(n, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// LocalIPs возвращает пригодные для подключения IPv4-адреса машины.
+// Исключаются loopback и link-local (169.254.0.0/16, APIPA) адреса.
+// Порядок: реальные LAN-адреса, затем виртуальные, затем прочие.
+func LocalIPs() []string {
+	var nonVirtPrivate, virtPrivate, other []string
+	for _, a := range usableAddrs() {
+		switch {
+		case !a.virtual && a.private:
+			nonVirtPrivate = append(nonVirtPrivate, a.ip)
+		case a.virtual && a.private:
+			virtPrivate = append(virtPrivate, a.ip)
+		default:
+			other = append(other, a.ip)
+		}
+	}
+	out := append(nonVirtPrivate, virtPrivate...)
+	return append(out, other...)
+}
+
+// PickPrimaryIP возвращает «реальный» LAN-адрес машины для QR-ссылки:
+// сперва адрес, который ОС выбрала бы для выхода в сеть по таблице
+// маршрутизации, иначе первый не виртуальный приватный адрес.
+func PickPrimaryIP() string {
+	addrs := usableAddrs()
+
+	// UDP-«подключение» пакеты не отправляет — только выбирает маршрут,
+	// поэтому возвращает актуальный адрес основного сетевого интерфейса.
+	if conn, err := net.Dial("udp4", "8.8.8.8:80"); err == nil {
+		ip := conn.LocalAddr().(*net.UDPAddr).IP.String()
+		_ = conn.Close()
+		if ip != "" && ip != "0.0.0.0" {
+			// Если маршрут увёл в виртуальный адаптер (VPN), а есть реальный
+			// LAN-адрес — предпочитаем LAN, чтобы телефон его видел.
+			if a, ok := findAddr(addrs, ip); !ok || !a.virtual {
+				return ip
+			}
+		}
+	}
+
+	for _, a := range addrs {
+		if !a.virtual && a.private {
+			return a.ip
+		}
+	}
+	for _, a := range addrs {
+		if !a.virtual {
+			return a.ip
+		}
+	}
+	if len(addrs) > 0 {
+		return addrs[0].ip
+	}
+	return ""
+}
+
+func findAddr(addrs []ifaceAddr, ip string) (ifaceAddr, bool) {
+	for _, a := range addrs {
+		if a.ip == ip {
+			return a, true
+		}
+	}
+	return ifaceAddr{}, false
 }

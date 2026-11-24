@@ -3,10 +3,11 @@ module air_phantom
 go 1.26.0
 
 require (
-	github.com/gen2brain/malgo v0.11.26
-	github.com/go-sql-driver/mysql v1.10.1
+	github.com/gen2brain/malgo v0.11.28
+	github.com/go-sql-driver/mysql v1.10.2
 	github.com/gorilla/websocket v1.5.3
-	github.com/ikermy/air-logger/v2 v2.1.4
+	github.com/ikermy/air-common/v2 v2.0.4
+	github.com/ikermy/air-logger/v2 v2.1.6
 	github.com/kbinani/screenshot v0.0.0-20250624051815-089614a94018
 	github.com/prometheus/client_golang v1.24.1
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
@@ -17,8 +18,7 @@ require (
 require (
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
-	github.com/kr/text v0.2.0 // indirect
-	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
+	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/otel v1.47.0 // indirect
 	go.opentelemetry.io/otel/log v1.47.0 // indirect
 	go.opentelemetry.io/otel/metric v1.47.0 // indirect
@@ -31,7 +31,6 @@ require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/gen2brain/shm v0.1.0 // indirect
 	github.com/godbus/dbus/v5 v5.1.0 // indirect
-	github.com/ikermy/air-common/v2 v2.0.4
 	github.com/jezek/xgb v1.1.1 // indirect
 	github.com/lxn/win v0.0.0-20210218163916-a377121e959e // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
@@ -45,7 +44,3 @@ require (
 	google.golang.org/grpc v1.85.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
-
-replace github.com/ikermy/air-common => ../air-common
-
-replace github.com/ikermy/air-logger/v2 => ../air-logger

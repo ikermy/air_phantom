@@ -18,6 +18,24 @@ import (
 // DataHandler принимает PCM16-чанки от источника.
 type DataHandler func(source domain.Source, pcm []byte)
 
+// audioVirtualMarkers — подстроки имён виртуальных/пространственных
+// render-устройств. WASAPI-loopback с таких устройств часто отдаёт тишину,
+// поэтому предупреждаем и советуем выбрать физический выход.
+var audioVirtualMarkers = []string{
+	"spatial", "thx", "virtual", "voicemeeter", "vb-audio", "cable",
+	"steam streaming", "nvidia broadcast", "sonic",
+}
+
+func isVirtualAudioName(name string) bool {
+	n := strings.ToLower(name)
+	for _, m := range audioVirtualMarkers {
+		if strings.Contains(n, m) {
+			return true
+		}
+	}
+	return false
+}
+
 // AudioManager управляет захватом микрофона и loopback.
 type AudioManager struct {
 	ctx    *malgo.AllocatedContext
@@ -88,6 +106,9 @@ func (m *AudioManager) newSource(source domain.Source, kind malgo.DeviceType, sp
 		if id, d, ok := m.findCommsLoopback(); ok {
 			deviceID, desc = id, d
 		} else {
+			logger.Warn("Audio: устройство связи по умолчанию не найдено — loopback берётся " +
+				"с multimedia-дефолта; если звук звонка рендерится на другое устройство, " +
+				"задайте audio.loopback_device")
 			deviceID, desc, err = m.findDevice(enumKind, "")
 			if err != nil {
 				return nil, err
@@ -103,6 +124,11 @@ func (m *AudioManager) newSource(source domain.Source, kind malgo.DeviceType, sp
 		deviceConfig.Capture.DeviceID = deviceID
 	}
 	logger.Info("Audio: %s — открываю устройство: %s (формат %d Гц, mono, S16)", source, desc, sampleRate)
+	if kind == malgo.Loopback && isVirtualAudioName(desc) {
+		logger.Warn("Audio: loopback смотрит на виртуальное/пространственное устройство %q — "+
+			"WASAPI-loopback с него часто отдаёт тишину; задайте audio.loopback_device "+
+			"физическим устройством вывода (например, Realtek)", desc)
+	}
 
 	src := &audioSource{source: source}
 	callbacks := malgo.DeviceCallbacks{

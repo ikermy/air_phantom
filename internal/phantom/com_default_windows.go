@@ -93,17 +93,19 @@ func commDefaultRenderID() (string, error) {
 	}
 	defer comRelease(enumPtr)
 
-	// IMMDeviceEnumerator::GetDefaultAudioEndpoint(eRender, eCommunications, &dev)
+	// IMMDeviceEnumerator::GetDefaultAudioEndpoint(eRender, eCommunications, &dev).
+	// Индексы vtable: IUnknown(0..2), EnumAudioEndpoints(3), GetDefaultAudioEndpoint(4).
 	var devPtr unsafe.Pointer
-	hr = comCall(enumPtr, 3, uintptr(eRender), uintptr(eCommunications), uintptr(unsafe.Pointer(&devPtr)))
+	hr = comCall(enumPtr, 4, uintptr(eRender), uintptr(eCommunications), uintptr(unsafe.Pointer(&devPtr)))
 	if int32(hr) < 0 || devPtr == nil {
 		return "", fmt.Errorf("GetDefaultAudioEndpoint: 0x%08x", uint32(hr))
 	}
 	defer comRelease(devPtr)
 
-	// IMMDevice::GetId(&idStr)
+	// IMMDevice::GetId(&idStr).
+	// Индексы vtable: IUnknown(0..2), Activate(3), OpenPropertyStore(4), GetId(5).
 	var idPtr unsafe.Pointer
-	hr = comCall(devPtr, 2, uintptr(unsafe.Pointer(&idPtr)))
+	hr = comCall(devPtr, 5, uintptr(unsafe.Pointer(&idPtr)))
 	if int32(hr) < 0 || idPtr == nil {
 		return "", fmt.Errorf("IMMDevice::GetId: 0x%08x", uint32(hr))
 	}

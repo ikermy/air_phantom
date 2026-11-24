@@ -12,23 +12,49 @@ param(
 $ErrorActionPreference = "Stop"
 Push-Location (Join-Path $PSScriptRoot "..")
 
-$version = (Get-Content "ver.txt" -ErrorAction SilentlyContinue | Select-Object -First 1)
-if (-not $version) { $version = "dev" }
-$buildTime = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-$gitCommit = (git rev-parse --short HEAD 2>$null)
-if (-not $gitCommit) { $gitCommit = "unknown" }
+try {
+    # go должен быть в PATH.
+    $goCmd = Get-Command go -ErrorAction SilentlyContinue
+    if (-not $goCmd) {
+        throw "go не найден в PATH. Установите Go и добавьте его в PATH."
+    }
 
-$ldflags = "-X github.com/ikermy/air-common/pkg/com.Version=$version " +
-           "-X github.com/ikermy/air-common/pkg/com.BuildTime=$buildTime " +
-           "-X github.com/ikermy/air-common/pkg/com.GitCommit=$gitCommit"
+    # GOROOT в окружении может быть задан неверно (указан не на SDK) — тогда
+    # go не находит стандартную библиотеку. Определяем настоящий GOROOT по
+    # расположению go.exe (<GOROOT>\bin\go.exe) и правим, если текущий невалиден.
+    $sdkRoot = Split-Path (Split-Path $goCmd.Source -Parent) -Parent
+    $gorootValid = $env:GOROOT -and (Test-Path (Join-Path $env:GOROOT "src"))
+    if (-not $gorootValid) {
+        if (Test-Path (Join-Path $sdkRoot "src")) {
+            $env:GOROOT = $sdkRoot
+        } else {
+            throw "Не удалось найти каталог Go SDK (GOROOT). Убедитесь, что Go установлен корректно."
+        }
+    }
 
-if (-not $Console) {
-    # -H=windowsgui убирает консольное окно в обычном режиме.
-    $ldflags = "-H=windowsgui " + $ldflags
+    $version = (Get-Content "ver.txt" -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if (-not $version) { $version = "dev" }
+    $buildTime = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    $gitCommit = (git rev-parse --short HEAD 2>$null)
+    if (-not $gitCommit) { $gitCommit = "unknown" }
+
+    $ldflags = "-X github.com/ikermy/air-common/pkg/com.Version=$version " +
+               "-X github.com/ikermy/air-common/pkg/com.BuildTime=$buildTime " +
+               "-X github.com/ikermy/air-common/pkg/com.GitCommit=$gitCommit"
+
+    if (-not $Console) {
+        # -H=windowsgui убирает консольное окно в обычном режиме.
+        $ldflags = "-H=windowsgui " + $ldflags
+    }
+
+    Write-Host "Сборка $Output (version=$version, console=$Console)"
+    go build -trimpath -ldflags $ldflags -o $Output ./cmd
+    if ($LASTEXITCODE -ne 0) {
+        throw "go build завершился с кодом $LASTEXITCODE"
+    }
+
+    Write-Host "Готово: $Output"
 }
-
-Write-Host "Сборка $Output (version=$version, console=$Console)"
-go build -trimpath -ldflags $ldflags -o $Output ./cmd
-
-Write-Host "Готово: $Output"
-Pop-Location
+finally {
+    Pop-Location
+}

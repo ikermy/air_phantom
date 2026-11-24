@@ -67,11 +67,14 @@ type Phantom struct {
 	loopQ    chan pendingReq
 	reqSeq   atomic.Uint64
 
-	mic         atomic.Bool
-	loop        atomic.Bool
-	seq         atomic.Uint64
-	lastSt      atomic.Value // string — последний распознанный текст (для промпта)
-	micDataOnce atomic.Bool  // первая порция данных с микрофона (диагностика)
+	mic          atomic.Bool
+	loop         atomic.Bool
+	seq          atomic.Uint64
+	lastSt       atomic.Value // string — последний распознанный текст (для промпта)
+	micDataOnce  atomic.Bool  // первая порция данных с микрофона (диагностика)
+	loopDataOnce atomic.Bool  // первая порция данных с loopback (диагностика)
+	loopPeak     atomic.Int64 // макс. амплитуда loopback с последнего отчёта (диагностика)
+	loopChunks   atomic.Int64 // счётчик чанков loopback (диагностика)
 
 	// onShutdown вызывается по команде shutdown от клиента (завершение приложения).
 	onShutdown func()
@@ -357,6 +360,12 @@ func (p *Phantom) SetMic(v bool) {
 func (p *Phantom) ToggleLoopback() {
 	v := !p.loop.Load()
 	p.loop.Store(v)
+	if v {
+		// Сбрасываем диагностику, чтобы при каждом включении видеть данные.
+		p.loopDataOnce.Store(false)
+		p.loopPeak.Store(0)
+		p.loopChunks.Store(0)
+	}
 	if p.audio != nil {
 		p.audio.SetEnabled(domain.SourceSystem, v)
 	}
@@ -381,7 +390,9 @@ func (p *Phantom) restartRealtime(source domain.Source) {
 	id := uint64(time.Now().UnixNano()) + uint64(srcID(source))
 	if err := p.rtSTT.Start(source, id, id); err != nil {
 		logger.Warn("RealtimeSTT (%s): перезапуск не удался, использую batch: %v", source, err)
+		return
 	}
+	logger.Info("RealtimeSTT: сессия %s перезапущена", source)
 }
 
 // flushSTT принудительно завершает сегмент источника (только для batch-STT).
@@ -528,6 +539,31 @@ func (p *Phantom) Contexts() []domain.ContextConfig { return p.cfg.Contexts }
 func (p *Phantom) onAudio(source domain.Source, pcm []byte) {
 	if source == domain.SourceMic && len(pcm) > 0 && p.micDataOnce.CompareAndSwap(false, true) {
 		logger.Info("Audio: первые данные с микрофона (%d байт/чанк)", len(pcm))
+	}
+	if source == domain.SourceSystem && len(pcm) > 0 {
+		// Пик показывает, идёт ли реальный звук (0 — устройство отдаёт тишину,
+		// значит выбран не тот endpoint loopback).
+		var peak int
+		for _, v := range bytesToInt16(pcm) {
+			if a := absInt16(v); a > peak {
+				peak = a
+			}
+		}
+		if p.loopDataOnce.CompareAndSwap(false, true) {
+			logger.Info("Audio: первые данные с loopback (%d байт/чанк, пик=%d)", len(pcm), peak)
+		}
+		// Отчёт о максимальном уровне примерно раз в 2 секунды (320 байт =
+		// 10 мс при 16 кГц → 200 чанков). Помогает понять, слышит ли loopback
+		// хоть что-то, даже если речи/пауз ещё не хватило на сегмент.
+		for {
+			old := p.loopPeak.Load()
+			if int64(peak) <= old || p.loopPeak.CompareAndSwap(old, int64(peak)) {
+				break
+			}
+		}
+		if p.loopChunks.Add(1)%200 == 0 {
+			logger.Info("Audio: loopback уровень (~2с), макс=%d", p.loopPeak.Swap(0))
+		}
 	}
 	// Realtime-распознавание (если доступно) — иначе batch.
 	if p.rtSTT != nil && p.rtSTT.Active(source) {
