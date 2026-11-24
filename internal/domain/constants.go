@@ -8,6 +8,17 @@ const (
 	DefaultSegmentMS   = 800
 	DefaultSampleRate  = 16000
 	DefaultCaptureMode = "window"
+
+	// Оверлей ответов на ПК.
+	DefaultOverlayWidth     = 720
+	DefaultOverlayHeight    = 420
+	DefaultOverlayMinWidth  = 320
+	DefaultOverlayMinHeight = 160
+	DefaultOverlayFontSize  = 18
+	DefaultOverlayOpacity   = 235
+	MinOverlayOpacity       = 40
+	MaxOverlayOpacity       = 255
+	DefaultOverlayStatePath = "config/overlay.state.json"
 )
 
 // Режимы захвата области экрана.

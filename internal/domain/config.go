@@ -13,13 +13,17 @@ import (
 // Config — корневая конфигурация air_phantom (config/phantom.yml).
 type Config struct {
 	// Source — путь к фактически загруженному файлу ("" — значения по умолчанию).
-	Source   string          `yaml:"-"`
-	TestMode bool            `yaml:"test_mode"`
-	UID uint64          `yaml:"uid"`
-	Language string          `yaml:"language"`
-	Server   ServerConfig    `yaml:"server"`
-	Audio    AudioConfig     `yaml:"audio"`
-	Image    ImageConfig     `yaml:"image"`
+	Source   string        `yaml:"-"`
+	TestMode bool          `yaml:"test_mode"`
+	UID      uint64        `yaml:"uid"`
+	Language string        `yaml:"language"`
+	Server   ServerConfig  `yaml:"server"`
+	Audio    AudioConfig   `yaml:"audio"`
+	Image    ImageConfig   `yaml:"image"`
+	Overlay  OverlayConfig `yaml:"overlay"`
+	// Phone — Android-приложение/PWA (HTTP/WS-сервер и QR). nil — включено
+	// (обратная совместимость со старыми конфигами без блока phone).
+	Phone    *PhoneConfig    `yaml:"phone"`
 	Hotkeys  HotkeysConfig   `yaml:"hotkeys"`
 	Contexts []ContextConfig `yaml:"contexts"`
 	// Task-промпты по каналам: уточняют, что именно делать и когда молчать.
@@ -58,6 +62,36 @@ type ImageConfig struct {
 	// CaptureMode: "window" — активное окно, "monitor" — активный монитор,
 	// "primary" — основной монитор. По умолчанию "window".
 	CaptureMode string `yaml:"capture_mode"`
+}
+
+// PhoneConfig — вывод ответов на Android-приложение/PWA (HTTP/WS + QR).
+type PhoneConfig struct {
+	Enabled bool `yaml:"enabled"`
+}
+
+// OverlayConfig — экранное окно ответов ИИ на ПК (невидимое для захвата).
+type OverlayConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// X/Y — начальная позиция; отрицательные — авто (правый верхний угол экрана).
+	X int `yaml:"x"`
+	Y int `yaml:"y"`
+	// Width/Height — начальный размер окна в пикселях.
+	Width  int `yaml:"width"`
+	Height int `yaml:"height"`
+	// MinWidth/MinHeight — ограничение ресайза мышью.
+	MinWidth  int `yaml:"min_width"`
+	MinHeight int `yaml:"min_height"`
+	// FontSize — размер шрифта ответов в pt.
+	FontSize int `yaml:"font_size"`
+	// Opacity — прозрачность 40..255 (255 — непрозрачно).
+	Opacity            int  `yaml:"opacity"`
+	AlwaysOnTop        bool `yaml:"always_on_top"`
+	ClickThrough       bool `yaml:"click_through"`
+	ExcludeFromCapture bool `yaml:"exclude_from_capture"`
+	ShowSTT            bool `yaml:"show_stt"`
+	// StatePath/Persist — сохранение геометрии/прозрачности/режима между запусками.
+	StatePath string `yaml:"state_path"`
+	Persist   bool   `yaml:"persist"`
 }
 
 type HotkeysConfig struct {
@@ -160,6 +194,34 @@ func (c *Config) applyDefaults() {
 	if c.Image.CaptureMode == "" {
 		c.Image.CaptureMode = DefaultCaptureMode
 	}
+	// Оверлей: размеры/шрифт/прозрачность по умолчанию (0 = не задано в конфиге).
+	if c.Overlay.Width <= 0 {
+		c.Overlay.Width = DefaultOverlayWidth
+	}
+	if c.Overlay.Height <= 0 {
+		c.Overlay.Height = DefaultOverlayHeight
+	}
+	if c.Overlay.MinWidth <= 0 {
+		c.Overlay.MinWidth = DefaultOverlayMinWidth
+	}
+	if c.Overlay.MinHeight <= 0 {
+		c.Overlay.MinHeight = DefaultOverlayMinHeight
+	}
+	if c.Overlay.FontSize <= 0 {
+		c.Overlay.FontSize = DefaultOverlayFontSize
+	}
+	if c.Overlay.Opacity == 0 {
+		c.Overlay.Opacity = DefaultOverlayOpacity
+	}
+	if c.Overlay.Opacity < MinOverlayOpacity {
+		c.Overlay.Opacity = MinOverlayOpacity
+	}
+	if c.Overlay.Opacity > MaxOverlayOpacity {
+		c.Overlay.Opacity = MaxOverlayOpacity
+	}
+	if c.Overlay.StatePath == "" {
+		c.Overlay.StatePath = DefaultOverlayStatePath
+	}
 	if c.Audio.SampleRate <= 0 {
 		c.Audio.SampleRate = DefaultSampleRate
 	}
@@ -223,6 +285,15 @@ func (c *Config) ContextPrompt(name string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// PhoneEnabled сообщает, включён ли вывод на телефон/PWA.
+// Отсутствие блока phone в конфиге считается включённым режимом.
+func (c *Config) PhoneEnabled() bool {
+	if c.Phone == nil {
+		return true
+	}
+	return c.Phone.Enabled
 }
 
 // EnsureToken возвращает токен доступа, генерируя его при отсутствии.

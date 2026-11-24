@@ -13,6 +13,7 @@ import (
 	"air_phantom/internal/domain"
 	"air_phantom/internal/env"
 	"air_phantom/internal/metrics"
+	"air_phantom/internal/overlay"
 	"air_phantom/internal/phantom"
 
 	"github.com/ikermy/air-common/v2/pkg/comdb"
@@ -56,6 +57,14 @@ func New(parent context.Context, cfg *domain.Config) *App {
 	sinks := []phantom.Sink{}
 	if cfg.TestMode {
 		sinks = append(sinks, phantom.NewConsoleSink())
+	}
+	if cfg.Overlay.Enabled {
+		ov := overlay.New(ctx, cfg.Overlay)
+		if !cfg.PhoneEnabled() {
+			// Оверлей — единственный канал вывода: крестик завершает приложение.
+			ov.SetOnClose(cancel)
+		}
+		sinks = append(sinks, ov)
 	}
 
 	var engines phantom.Model
@@ -103,36 +112,51 @@ func New(parent context.Context, cfg *domain.Config) *App {
 	}
 
 	ph := phantom.New(ctx, cfg, engines, a.baseLogingDone, sinks...)
-	hub := phantom.NewHub(ph, cfg.Server.Token)
-	ph.AddSink(hub)
-	// В обычном режиме окно с QR скрывается, как только телефон подключился,
-	// и возвращается при отключении (чтобы можно было отсканировать заново).
-	// В тестовом режиме консоль остаётся видимой — в неё идут ответы модели.
-	if !cfg.TestMode {
-		var (
-			cmu       sync.Mutex
-			showTimer *time.Timer
-		)
-		hub.SetOnConnChange(func(n int) {
-			cmu.Lock()
-			defer cmu.Unlock()
-			if showTimer != nil {
-				showTimer.Stop()
-				showTimer = nil
-			}
-			if n > 0 {
-				console.Hide()
-				return
-			}
-			showTimer = time.AfterFunc(2*time.Second, console.Show)
-		})
+
+	// Phone mode (Android/PWA): HTTP/WS-сервер, QR и телефонный hub.
+	// Выключается через phone.enabled=false — тогда работает только оверлей.
+	var hub *phantom.Hub
+	if cfg.PhoneEnabled() {
+		hub = phantom.NewHub(ph, cfg.Server.Token)
+		ph.AddSink(hub)
+		// В обычном режиме окно с QR скрывается, как только телефон подключился,
+		// и возвращается при отключении (чтобы можно было отсканировать заново).
+		// В тестовом режиме консоль остаётся видимой — в неё идут ответы модели.
+		if !cfg.TestMode {
+			var (
+				cmu       sync.Mutex
+				showTimer *time.Timer
+			)
+			hub.SetOnConnChange(func(n int) {
+				cmu.Lock()
+				defer cmu.Unlock()
+				if showTimer != nil {
+					showTimer.Stop()
+					showTimer = nil
+				}
+				if n > 0 {
+					console.Hide()
+					return
+				}
+				showTimer = time.AfterFunc(2*time.Second, console.Show)
+			})
+		}
+	} else {
+		logger.Info("Режим телефона/PWA отключён (phone.enabled=false)")
 	}
 	// Завершение приложения-клиента (X → подтверждение) гасит и сервер.
 	ph.SetOnShutdown(cancel)
 
+	logger.Info("Режимы вывода: overlay=%v phone=%v", cfg.Overlay.Enabled, cfg.PhoneEnabled())
+	if !cfg.Overlay.Enabled && !cfg.PhoneEnabled() {
+		logger.Warn("Оба режима вывода отключены: overlay.enabled=false и phone.enabled=false — ответы видны только в консоли (test_mode)")
+	}
+
 	a.Phantom = ph
 	a.Hub = hub
-	a.Server = httpd.NewServer(cfg, ph, hub)
+	if hub != nil {
+		a.Server = httpd.NewServer(cfg, ph, hub)
+	}
 
 	return a
 }
@@ -268,22 +292,24 @@ func (a *App) Run() {
 		logger.Fatal("Phantom: ошибка запуска: %v", err)
 	}
 
-	logger.Info("HTTP: сервер слушает %s", a.cfg.Server.Addr)
-	go func() {
-		if err := a.Server.ListenAndServe(a.ctx); err != nil && a.ctx.Err() == nil {
-			logger.Error("HTTP-сервер остановлен: %v", err)
-		}
-	}()
+	if a.Server != nil {
+		logger.Info("HTTP: сервер слушает %s", a.cfg.Server.Addr)
+		go func() {
+			if err := a.Server.ListenAndServe(a.ctx); err != nil && a.ctx.Err() == nil {
+				logger.Error("HTTP-сервер остановлен: %v", err)
+			}
+		}()
 
-	go func() {
-		// Вывод всех логов завершён печатаем QR код
-		<-a.baseLogingDone
-		// При повторном создании консоли (после отключения телефона) заново
-		// печатаем QR, чтобы можно было отсканировать ссылку снова.
-		console.SetOnShow(a.Server.WriteQRToConsole)
-		// QR печатаем последним и синхронно, чтобы он не «уезжал» вверх логами.
-		a.Server.WriteQRToConsole()
-	}()
+		go func() {
+			// Вывод всех логов завершён печатаем QR код
+			<-a.baseLogingDone
+			// При повторном создании консоли (после отключения телефона) заново
+			// печатаем QR, чтобы можно было отсканировать ссылку снова.
+			console.SetOnShow(a.Server.WriteQRToConsole)
+			// QR печатаем последним и синхронно, чтобы он не «уезжал» вверх логами.
+			a.Server.WriteQRToConsole()
+		}()
+	}
 
 	go func() {
 		<-a.ctx.Done()

@@ -57,6 +57,9 @@ build/
 gen/
 generated/
 
+# Overlay runtime state (geometry/opacity/click-through)
+config/overlay.state.json
+
 # Temporary files
 tmp/
 temp/
