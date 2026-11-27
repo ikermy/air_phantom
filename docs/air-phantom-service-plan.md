@@ -991,12 +991,15 @@ air-common/gen/ts/air/v1/...          // gRPC-Web TS (ts-protoc-gen) для air_
 ## 12. Дистрибуция, CI/CD и обновления
 
 ### 12.1 MVP
-- Подписанный **MSIX** (per-user, без admin) с `air_phantom.exe` + шаблон `phantom.yaml` + enrollment-код.
-- Portable `air_phantom.exe` — только для dev/отладки, не для пользователей.
-- Страница в `air_front`: скачать MSIX, ввести код, статус.
+- **GitHub Releases — основной канал раздачи** (публичный, без авторизации):
+  `air_phantom-windows-amd64.exe`, `.zip` (exe + шаблон yaml), `.msix`, `*.sha256`, `latest.json`.
+- Portable `air_phantom.exe` — публичный артефакт для быстрого запуска; MSIX — рекомендуемый
+  per-user вариант. Пока нет сертификата, exe/MSIX не подписаны (SmartScreen предупредит).
+- Страница в `air_front`: кнопка «Скачать» → `GET /v1/air/download`, который отдаёт URL последнего
+  GitHub Release (exe/zip/msix) и `latest.json`.
 - Без секретов в скачиваемом yaml; шаблон копируется в `LocalCacheFolder` при первом запуске
   (внутри MSIX-контейнера писать нельзя).
-- Ссылки на артефакты — GitHub Release (публичные) или S3/MinIO.
+- Пример: `https://github.com/ikermy/air_phantom/releases/download/phantom-v0.1.1/air_phantom-windows-amd64.exe`
 - Web-viewer не требует скачивания: открывается по QR/ссылке из `air_front` (PWA).
 
 ### 12.2 Production
