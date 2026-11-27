@@ -16,11 +16,20 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-var errUnauthorized = errors.New("device unauthorized")
+var (
+	errUnauthorized = errors.New("device unauthorized")
+	errStandby      = errors.New("device standby")
+)
 
 func classifyRelayErr(err error) error {
-	if err != nil && status.Code(err) == codes.Unauthenticated {
+	if err == nil {
+		return nil
+	}
+	switch status.Code(err) {
+	case codes.Unauthenticated:
 		return errUnauthorized
+	case codes.PermissionDenied:
+		return errStandby
 	}
 	return err
 }
@@ -93,7 +102,9 @@ func (s *RemoteSink) loop() {
 			logger.Warn("Cloud relay: устройство отозвано, остановка")
 			return
 		}
-		if err != nil {
+		if errors.Is(err, errStandby) {
+			logger.Debug("Cloud relay: устройство в standby, ждём освобождения")
+		} else if err != nil {
 			logger.Warn("Cloud relay: %v (reconnect через %s)", err, backoff)
 		}
 		select {
