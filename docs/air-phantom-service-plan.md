@@ -1000,6 +1000,11 @@ air-common/gen/ts/air/v1/...          // gRPC-Web TS (ts-protoc-gen) для air_
 - Без секретов в скачиваемом yaml; шаблон копируется в `LocalCacheFolder` при первом запуске
   (внутри MSIX-контейнера писать нельзя).
 - Пример: `https://github.com/ikermy/air_phantom/releases/latest/download/air_phantom-windows-amd64.exe`
+- **Важно:** если репозиторий private, GitHub Releases доступны только участникам. Для публичной
+  раздачи нужен один из вариантов:
+  (a) отдельный **public releases-only** репозиторий и PAT (`RELEASE_TOKEN`) для публикации;
+  (b) S3/MinIO + публичный `/v1/air/download` (без GitHub-доступа);
+  (c) сделать сам репозиторий public (только после аудита истории на секреты).
 - Web-viewer не требует скачивания: открывается по QR/ссылке из `air_front` (PWA).
 
 ### 12.2 Production
