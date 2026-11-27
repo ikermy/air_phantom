@@ -217,6 +217,11 @@ func (a *App) cloudHeartbeat() {
 		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
 		defer cancel()
 		if err := cl.Heartbeat(ctx, req); err != nil {
+			var apiErr *cloud.APIError
+			if errors.As(err, &apiErr) && apiErr.Code == "device_busy" {
+				logger.Warn("Cloud heartbeat: другое устройство онлайн — этот агент в режиме ожидания")
+				return
+			}
 			logger.Warn("Cloud heartbeat: %v", err)
 			return
 		}

@@ -30,6 +30,22 @@ func New(apiURL, token string) *Client {
 	}
 }
 
+// APIError — структурированная ошибка control-plane.
+type APIError struct {
+	Status  int
+	Code    string
+	Message string
+	Method  string
+	Path    string
+}
+
+func (e *APIError) Error() string {
+	if e.Code != "" {
+		return fmt.Sprintf("cloud: %s %s: HTTP %d: %s (%s)", e.Method, e.Path, e.Status, e.Message, e.Code)
+	}
+	return fmt.Sprintf("cloud: %s %s: HTTP %d: %s", e.Method, e.Path, e.Status, e.Message)
+}
+
 type EnrollRequest struct {
 	Code            string          `json:"code"`
 	DeviceName      string          `json:"device_name"`
@@ -160,12 +176,19 @@ func (c *Client) do(ctx context.Context, method, path, token string, body, out a
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var e struct {
 			Error string `json:"error"`
+			Code  string `json:"code"`
 		}
 		_ = json.Unmarshal(raw, &e)
 		if e.Error == "" {
 			e.Error = string(raw)
 		}
-		return fmt.Errorf("cloud: %s %s: HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(e.Error))
+		return &APIError{
+			Status:  resp.StatusCode,
+			Code:    e.Code,
+			Message: strings.TrimSpace(e.Error),
+			Method:  method,
+			Path:    path,
+		}
 	}
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
