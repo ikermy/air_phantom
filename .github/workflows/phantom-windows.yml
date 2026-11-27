@@ -45,12 +45,27 @@ jobs:
 
       - name: Build portable exe
         shell: pwsh
+        env:
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           & pwsh -NoProfile -File scripts/build.ps1 `
             -Version "${{ steps.ver.outputs.version }}" `
             -Output "dist/air_phantom-windows-amd64.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          if ("${{ steps.cert.outputs.has }}" -eq "1") {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin","$env:ProgramFiles\Windows Kits\10\bin" `
+              -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '\\x64\\' } |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1
+            if (-not $signtool) { throw "signtool.exe не найден" }
+            & $signtool.FullName sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
+              /f cert.pfx /p "$env:WIN_CERT_PASSWORD" dist/air_phantom-windows-amd64.exe
+            if ($LASTEXITCODE -ne 0) { throw "не удалось подписать exe" }
+          }
+
           Copy-Item config/phantom.example.yaml dist/phantom.example.yaml -Force
           Compress-Archive -Path dist/air_phantom-windows-amd64.exe,dist/phantom.example.yaml `
             -DestinationPath dist/air_phantom-windows-amd64.zip -Force
