@@ -11,8 +11,8 @@ uid: 1
 # через gateway. Включите mode: "cloud" и заполните api_url/grpc_endpoint,
 # затем привяжите устройство: air_phantom.exe --enroll ABCD-1234
 # mode: "cloud"
-# api_url: "https://api.example.com"
-# grpc_endpoint: "api.example.com:443"
+# api_url: "https://kermy.org"
+# grpc_endpoint: "kermy.org:50443"
 # output: "both"            # overlay | web | both
 
 # Язык STT (подсказка провайдеру), пусто — авто.

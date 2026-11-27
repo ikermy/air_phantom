@@ -432,8 +432,8 @@ Content-Type: application/json
   "config_version": 1,
   "outputs": {"overlay": true, "web": true},
   "endpoints": {
-    "api": "https://api.example.com",
-    "grpc": "api.example.com:50443",
+    "api": "https://kermy.org",
+    "grpc": "kermy.org:50443",
     "data_service": "air.v1.AirData"
   },
   "config": { "uid": 123, "contexts": [...], "hotkeys": {...}, "overlay": {...} }
@@ -453,7 +453,7 @@ POST /v1/air/session { "device_id": "uuid" }
 → {
   "session_id": "uuid",
   "pairing_code": "XY7K-9Q2M",
-  "qr_url": "https://app.example.com/air/viewer?session=uuid&code=XY7K-9Q2M",
+  "qr_url": "https://kermy.org/air/viewer?session=uuid&code=XY7K-9Q2M",
   "expires_at": "..."
 }
 ```
@@ -508,9 +508,9 @@ Proto-файл — в `air-common` (см. §10), генерация Go/TypeScrip
 
 ### 6.6 Конфиг/ENV
 ```text
-AIR_PUBLIC_URL=https://app.example.com
-AIR_API_URL=https://api.example.com
-AIR_DOWNLOAD_BASE=https://cdn.example.com/air_phantom
+AIR_PUBLIC_URL=https://kermy.org
+AIR_API_URL=https://kermy.org
+AIR_DOWNLOAD_BASE=https://kermy.org/air_phantom
 AIR_ENROLL_TTL=900
 AIR_SESSION_TTL=600
 AIR_DEVICE_TOKEN_PREFIX=ap_
@@ -528,7 +528,7 @@ AIR_GRPC_ENABLED=true
 # Клиент (air_front) для gRPC-Web Watch; Envoy должен проксировать /air.v1.AirData/*
 # Клиент (air_front) для gRPC-Web Watch. Envoy уже имеет listener :50443
 # с grpc_web-фильтром; CORS allow_origin должен совпадать с доменом air_front.
-NEXT_PUBLIC_GRPC_WEB_HOST=https://api.example.com:50443
+NEXT_PUBLIC_GRPC_WEB_HOST=https://kermy.org:50443
 # Платформенные ключи: используются, если у пользователя нет своего ключа.
 # Данные уходят провайдеру как есть (TLS); это раскрыто в описании приложения.
 AIR_PLATFORM_KEY_OPENAI=...
@@ -640,8 +640,8 @@ schema-driven вариант безопаснее и без дублирован
 ```yaml
 service:
   mode: "cloud"                # local | cloud
-  api_url: "https://api.example.com"
-  grpc_endpoint: "api.example.com:50443"
+  api_url: "https://kermy.org"
+  grpc_endpoint: "kermy.org:50443"
   protocol_version: 1
   output: "both"               # overlay | web | both (единственный источник истины)
 
@@ -714,7 +714,7 @@ air_phantom.exe --version
 В cloud-режиме QR не строится из локального IP:
 - агент/бэкенд создаёт сессию `/v1/air/session`;
 - агент печатает/показывает `qr_url` (или PNG с бэкенда);
-- телефон открывает `https://app.example.com/air/viewer?session=...&code=...` и после авторизации
+- телефон открывает `https://kermy.org/air/viewer?session=...&code=...` и после авторизации
   подключается к relay (web-viewer/PWA).
 
 ### 8.6 Логи, метрики, OpenTelemetry, обновления
@@ -1060,7 +1060,7 @@ jobs:
   "protocol_version": 1,
   "platforms": {
     "windows-amd64": {
-      "url": "https://cdn.example.com/air_phantom/1.2.3/air_phantom-windows-amd64.msix",
+      "url": "https://kermy.org/air_phantom/1.2.3/air_phantom-windows-amd64.msix",
       "sha256": "...",
       "signature": "...",
       "min_supported_version": "1.0.0"
@@ -1246,8 +1246,8 @@ jobs:
 ```yaml
 service:
   mode: "cloud"
-  api_url: "https://api.example.com"
-  grpc_endpoint: "api.example.com:50443"
+  api_url: "https://kermy.org"
+  grpc_endpoint: "kermy.org:50443"
   protocol_version: 1
   output: "both"
 
