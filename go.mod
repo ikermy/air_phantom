@@ -6,12 +6,13 @@ require (
 	github.com/gen2brain/malgo v0.11.28
 	github.com/go-sql-driver/mysql v1.10.2
 	github.com/gorilla/websocket v1.5.3
-	github.com/ikermy/air-common/v2 v2.0.4
+	github.com/ikermy/air-common/v2 v2.1.0
 	github.com/ikermy/air-logger/v2 v2.1.6
 	github.com/kbinani/screenshot v0.0.0-20250624051815-089614a94018
 	github.com/prometheus/client_golang v1.24.1
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	golang.org/x/sys v0.49.0
+	google.golang.org/grpc v1.85.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
@@ -41,6 +42,5 @@ require (
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/text v0.43.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261104224025-d1e00e9f33ab // indirect
-	google.golang.org/grpc v1.85.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
