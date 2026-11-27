@@ -110,6 +110,20 @@ func main() {
 		return
 	}
 
+	// Если устройство уже привязано, последующие запуски идут в cloud без --enroll.
+	if !cfg.CloudMode() {
+		if sess, err := cloud.NewStore("").Load(); err == nil && sess != nil && sess.Token != "" {
+			cfg.Mode = "cloud"
+			if cfg.APIURL == "" {
+				cfg.APIURL = sess.APIURL
+			}
+			if cfg.GRPCEndpoint == "" {
+				cfg.GRPCEndpoint = sess.GRPCEndpoint
+			}
+			cfg.ApplyOutput()
+		}
+	}
+
 	if cfg.CloudMode() {
 		if err := initCloud(ctx, cfg, *enrollCode); err != nil {
 			logger.Fatal("Cloud enrollment: %v", err)
@@ -130,16 +144,14 @@ func main() {
 
 // cleanupLocal отзывает устройство (best effort) и удаляет локальные данные.
 func cleanupLocal(ctx context.Context, cfg *domain.Config) {
-	if cfg.CloudMode() {
-		if sess, err := cloud.NewStore("").Load(); err == nil && sess != nil && sess.Token != "" {
-			api := sess.APIURL
-			if api == "" {
-				api = cfg.APIURL
-			}
-			if api != "" {
-				if err := cloud.New(api, sess.Token).Forget(ctx); err != nil {
-					logger.Warn("Cleanup: не удалось отозвать устройство: %v", err)
-				}
+	if sess, err := cloud.NewStore("").Load(); err == nil && sess != nil && sess.Token != "" {
+		api := sess.APIURL
+		if api == "" {
+			api = cfg.APIURL
+		}
+		if api != "" {
+			if err := cloud.New(api, sess.Token).Forget(ctx); err != nil {
+				logger.Warn("Cleanup: не удалось отозвать устройство: %v", err)
 			}
 		}
 	}
