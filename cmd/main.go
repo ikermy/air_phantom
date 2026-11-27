@@ -139,8 +139,9 @@ func main() {
 	}
 
 	if cfg.CloudMode() {
+		logger.Info("Cloud enrollment: API %s", cfg.APIURL)
 		if err := initCloud(ctx, cfg, *enrollCode); err != nil {
-			logger.Fatal("Cloud enrollment: %v", err)
+			fatalWait("Cloud enrollment: %v", err)
 		}
 	}
 	app.AgentVersion = version
@@ -154,6 +155,17 @@ func main() {
 
 	<-a.ExitCh()
 	logger.Infoln("Приложение air_phantom завершено")
+}
+
+// fatalWait логирует фатальную ошибку и, если есть консоль, ждёт Enter,
+// чтобы окно не закрылось до того, как пользователь прочитает причину.
+func fatalWait(format string, args ...any) {
+	logger.Error(format, args...)
+	if st, err := os.Stdin.Stat(); err == nil && st.Mode()&os.ModeCharDevice != 0 {
+		fmt.Fprint(os.Stdout, "\nНажмите Enter, чтобы закрыть окно...")
+		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+	}
+	os.Exit(1)
 }
 
 // hasCloudSession сообщает, сохранён ли device token (устройство привязано).
