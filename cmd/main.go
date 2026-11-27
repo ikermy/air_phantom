@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"air_phantom/internal/app"
@@ -24,7 +26,8 @@ import (
 var version = "dev"
 
 func main() {
-	// В обычном режиме (windowsgui) консоли нет — создаём её, чтобы показать QR.
+	// В обычном режиме (windowsgui) консоли нет — создаём её, чтобы показать
+	// статус и запросить код привязки из air_front.
 	console.EnsureVisible()
 
 	configPath := flag.String("config", "", "путь к конфигурации (по умолчанию config/phantom.yml)")
@@ -124,6 +127,17 @@ func main() {
 		}
 	}
 
+	// В cloud без сохранённой сессии запрашиваем код привязки. Локальный QR/PWA
+	// в production не используется: подключение идёт только через air_front.
+	if cfg.CloudMode() && *enrollCode == "" && !hasCloudSession() {
+		if code := promptEnrollmentCode(); code != "" {
+			*enrollCode = code
+		} else {
+			logger.Info("Устройство не привязано. Откройте air_front, получите код привязки и запустите: air_phantom.exe --enroll <код>")
+			return
+		}
+	}
+
 	if cfg.CloudMode() {
 		if err := initCloud(ctx, cfg, *enrollCode); err != nil {
 			logger.Fatal("Cloud enrollment: %v", err)
@@ -140,6 +154,27 @@ func main() {
 
 	<-a.ExitCh()
 	logger.Infoln("Приложение air_phantom завершено")
+}
+
+// hasCloudSession сообщает, сохранён ли device token (устройство привязано).
+func hasCloudSession() bool {
+	sess, err := cloud.NewStore("").Load()
+	return err == nil && sess != nil && sess.Token != ""
+}
+
+// promptEnrollmentCode запрашивает код привязки в консоли.
+// Пустая строка означает, что консоли нет или пользователь отказался.
+func promptEnrollmentCode() string {
+	st, err := os.Stdin.Stat()
+	if err != nil || st.Mode()&os.ModeCharDevice == 0 {
+		return ""
+	}
+	fmt.Fprint(os.Stdout, "Код привязки из air_front (Enter — выход): ")
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && line == "" {
+		return ""
+	}
+	return strings.TrimSpace(line)
 }
 
 // cleanupLocal отзывает устройство (best effort) и удаляет локальные данные.
@@ -165,6 +200,12 @@ func cleanupLocal(ctx context.Context, cfg *domain.Config) {
 
 // initCloud выполняет enrollment (если задан код) или загружает сохранённую сессию.
 func initCloud(ctx context.Context, cfg *domain.Config, code string) error {
+	if cfg.APIURL == "" {
+		cfg.APIURL = domain.DefaultAPIURL
+	}
+	if cfg.GRPCEndpoint == "" {
+		cfg.GRPCEndpoint = domain.DefaultGRPCEndpoint
+	}
 	store := cloud.NewStore("")
 	if code != "" {
 		cl := cloud.New(cfg.APIURL, "")
@@ -221,6 +262,7 @@ func initCloud(ctx context.Context, cfg *domain.Config, code string) error {
 func applyEnv(cfg *domain.Config) {
 	if v := env.Get("PHANTOM_MODE"); v != "" {
 		cfg.Mode = v
+		cfg.ApplyOutput()
 	}
 	if v := env.Get("PHANTOM_API_URL"); v != "" {
 		cfg.APIURL = v

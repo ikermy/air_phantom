@@ -2,9 +2,10 @@
 
 // Package console управляет консольным окном процесса на Windows:
 // в обычном режиме (-H=windowsgui) окно не создаётся системой, поэтому
-// приложение выделяет его само, чтобы показать QR. После подключения
-// телефона консоль полностью освобождается (FreeConsole) — окно исчезает
-// из панели задач и Alt+Tab; при отключении создаётся заново.
+// приложение выделяет его само, чтобы показать статус и запросить код
+// привязки. После подключения телефона консоль полностью освобождается
+// (FreeConsole) — окно исчезает из панели задач и Alt+Tab; при отключении
+// создаётся заново.
 package console
 
 import (
@@ -18,7 +19,7 @@ import (
 const (
 	swShow    = 5
 	swRestore = 9
-	// Кодовая страница UTF-8, чтобы ASCII-QR (блочные символы) рисовался верно.
+	// Кодовая страница UTF-8, чтобы корректно выводить русский текст.
 	cpUTF8 = 65001
 )
 
@@ -59,10 +60,13 @@ func ownConsole() bool {
 	return n <= 1
 }
 
-// allocConsole создаёт консоль, подключает stdout/stderr и UTF-8.
+// allocConsole создаёт консоль, подключает stdin/stdout/stderr и UTF-8.
 func allocConsole() bool {
 	if ret, _, _ := procAllocConsole.Call(); ret == 0 {
 		return false
+	}
+	if in, err := os.OpenFile("CONIN$", os.O_RDWR, 0); err == nil {
+		os.Stdin = in
 	}
 	if out, err := os.OpenFile("CONOUT$", os.O_RDWR, 0); err == nil {
 		os.Stdout = out
@@ -74,7 +78,7 @@ func allocConsole() bool {
 }
 
 // SetOnShow задаёт колбэк, который заново печатает содержимое окна после
-// повторного создания консоли (например, QR для нового сканирования).
+// повторного создания консоли.
 func SetOnShow(fn func()) {
 	mu.Lock()
 	onShow = fn

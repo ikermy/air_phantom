@@ -9,6 +9,10 @@ const (
 	DefaultSampleRate  = 16000
 	DefaultCaptureMode = "window"
 
+	// Production cloud control-plane и data-plane.
+	DefaultAPIURL       = "https://kermy.org"
+	DefaultGRPCEndpoint = "kermy.org:50443"
+
 	// Оверлей ответов на ПК.
 	DefaultOverlayWidth     = 720
 	DefaultOverlayHeight    = 420

@@ -16,8 +16,9 @@ type Config struct {
 	// Source — путь к фактически загруженному файлу ("" — значения по умолчанию).
 	Source   string `yaml:"-"`
 	TestMode bool   `yaml:"test_mode"`
-	// Mode: "local" (dev, DB/Router) или "cloud" (production, gateway).
-	// Пустое значение = local для обратной совместимости.
+	// Mode: "cloud" (production, gateway) или "local" (dev, DB/Router).
+	// Пустое значение = cloud: подключение только через air_front.
+	// Локальный режим включается явно.
 	Mode string `yaml:"mode"`
 	// Cloud-настройки (используются при Mode=cloud).
 	APIURL          string `yaml:"api_url"`
@@ -307,7 +308,7 @@ func (c *Config) applyDefaults() {
 		c.Audio.SegmentMS = DefaultSegmentMS
 	}
 	if c.Mode == "" {
-		c.Mode = "local"
+		c.Mode = "cloud"
 	}
 	if c.ProtocolVersion == 0 {
 		c.ProtocolVersion = 1
@@ -377,11 +378,12 @@ func (c *Config) ContextPrompt(name string) (string, bool) {
 	return "", false
 }
 
-// PhoneEnabled сообщает, включён ли вывод на телефон/PWA.
-// Отсутствие блока phone в конфиге считается включённым режимом.
+// PhoneEnabled сообщает, включён ли локальный вывод на телефон/PWA.
+// По умолчанию выключен: в production подключение идёт только через air_front.
+// Локальный HTTP/WS-сервер и QR остаются опциональным dev-режимом (phone.enabled).
 func (c *Config) PhoneEnabled() bool {
 	if c.Phone == nil {
-		return true
+		return false
 	}
 	return c.Phone.Enabled
 }

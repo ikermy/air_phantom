@@ -4,29 +4,30 @@
 # Тестовый режим: ответы модели выводятся в консоль, телефон не требуется.
 test_mode: false
 
-# userID платформы (для получения модели/ключей пользователя).
+# userID платформы (используется только в local dev; в cloud — device token).
 uid: 1
 
-# Облачный режим (production): БД/Router не используются, модель и STT идут
-# через gateway. Включите mode: "cloud" и заполните api_url/grpc_endpoint,
-# затем привяжите устройство: air_phantom.exe --enroll ABCD-1234
-# mode: "cloud"
-# api_url: "https://kermy.org"
-# grpc_endpoint: "kermy.org:50443"
-# output: "both"            # overlay | web | both
+# Production: облачный режим. Модель/STT идут через gateway, БД на клиенте не нужна.
+# При первом запуске агент попросит код привязки из air_front.
+# Для локальной разработки (DB/Router) установите mode: "local" и задайте DB_HOST.
+mode: "cloud"
+api_url: "https://kermy.org"
+grpc_endpoint: "kermy.org:50443"
+output: "both"            # overlay | web | both
 
 # Язык STT (подсказка провайдеру), пусто — авто.
 language: "ru"
 
+# Локальный HTTPS/WSS-сервер — только для dev. В production выключен:
+# подключение телефона/планшета идёт через air_front.
 server:
-  # Адрес HTTPS/WSS-сервера для телефона.
+  # Адрес HTTPS/WSS-сервера для телефона (dev).
   addr: "0.0.0.0:8090"
-  # Внешний адрес (IP/имя) для QR-ссылки. Пусто — определяется автоматически
-  # (link-local 169.254.* исключаются). Укажите реальный LAN-IP сервера.
+  # Внешний адрес (IP/имя) для локальной ссылки (dev). Пусто — автоопределение.
   host: ""
-  # Самоподписанный TLS (HTTPS/WSS). Отключите только для локальной отладки.
+  # Самоподписанный TLS (HTTPS/WSS) для dev.
   tls: true
-  # PIN доступа телефона. Пусто — будет сгенерирован и показан в QR.
+  # PIN доступа телефона (dev). Пусто — будет сгенерирован.
   token: ""
 
 audio:
@@ -74,11 +75,10 @@ overlay:
   state_path: "config/overlay.state.json"
   persist: true
 
-# Вывод на Android-приложение / PWA (HTTP/WS-сервер и QR).
-# Режимы: overlay.enabled + phone.enabled — оба; phone.enabled=false — только
-# окно на ПК; overlay.enabled=false — только телефон.
+# Локальный вывод в браузер по LAN (HTTP/WS-сервер и QR) — только для dev.
+# В production выключен: телефон/планшет подключается через air_front.
 phone:
-  enabled: true
+  enabled: false
 
 # Горячие клавиши. Полностью динамические — задавайте любые комбинации,
 # чтобы не конфликтовать с IDE (VS Code, JetBrains) и созвонами (Teams, Zoom).
