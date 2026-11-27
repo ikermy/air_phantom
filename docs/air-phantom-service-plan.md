@@ -431,7 +431,7 @@ Content-Type: application/json
   "outputs": {"overlay": true, "web": true},
   "endpoints": {
     "api": "https://api.example.com",
-    "grpc": "api.example.com:443",
+    "grpc": "api.example.com:50443",
     "data_service": "air.v1.AirData"
   },
   "config": { "uid": 123, "contexts": [...], "hotkeys": {...}, "overlay": {...} }
@@ -522,7 +522,15 @@ AIR_GRPC_TLS_KEY=...
 # Если svc.service_key не задан, gRPC-сервер всё равно нужен для air.v1:
 AIR_GRPC_ENABLED=true
 # Клиент (air_front) для gRPC-Web Watch; Envoy должен проксировать /air.v1.AirData/*
-NEXT_PUBLIC_GRPC_WEB_HOST=https://api.example.com
+# Клиент (air_front) для gRPC-Web Watch. Envoy уже имеет listener :50443
+# с grpc_web-фильтром; CORS allow_origin должен совпадать с доменом air_front.
+NEXT_PUBLIC_GRPC_WEB_HOST=https://api.example.com:50443
+# Платформенные ключи: используются, если у пользователя нет своего ключа.
+# Данные уходят провайдеру как есть (TLS); это раскрыто в описании приложения.
+AIR_PLATFORM_KEY_OPENAI=...
+AIR_PLATFORM_KEY_MISTRAL=...
+AIR_PLATFORM_KEY_GOOGLE=...
+AIR_PLATFORM_KEY_ELEVENLABS=...
 OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
 OTEL_SERVICE_NAME=air_orchestrator
 ```
@@ -629,7 +637,7 @@ schema-driven вариант безопаснее и без дублирован
 service:
   mode: "cloud"                # local | cloud
   api_url: "https://api.example.com"
-  grpc_endpoint: "api.example.com:443"
+  grpc_endpoint: "api.example.com:50443"
   protocol_version: 1
   output: "both"               # overlay | web | both (единственный источник истины)
 
@@ -1235,7 +1243,7 @@ jobs:
 service:
   mode: "cloud"
   api_url: "https://api.example.com"
-  grpc_endpoint: "api.example.com:443"
+  grpc_endpoint: "api.example.com:50443"
   protocol_version: 1
   output: "both"
 
