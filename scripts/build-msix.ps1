@@ -57,8 +57,10 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
-    if (-not (Test-Path (Join-Path $env:GOROOT "src\runtime")) -and (Test-Path "C:\Program Files\Go\src\runtime")) {
-        $env:GOROOT = "C:\Program Files\Go"
+    $goCmd = Get-Command go -ErrorAction SilentlyContinue
+    if (-not $goCmd) { throw "go не найден в PATH" }
+    if (-not $env:GOROOT -or -not (Test-Path (Join-Path $env:GOROOT "src"))) {
+        $env:GOROOT = Split-Path (Split-Path $goCmd.Source -Parent) -Parent
     }
     $env:Path = "$env:GOROOT\bin;$env:Path"
 
