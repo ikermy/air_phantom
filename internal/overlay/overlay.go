@@ -5,7 +5,6 @@ package overlay
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"sync"
 
@@ -18,6 +17,10 @@ type platformWindow interface {
 	Render()
 	// Close закрывает окна и завершает UI-поток.
 	Close()
+	// Scroll прокручивает контент: >0 — вниз, <0 — вверх.
+	Scroll(delta int)
+	// Page переключает страницу: >0 — вниз, <0 — вверх.
+	Page(delta int)
 }
 
 // Overlay — приёмник событий ядра (phantom.Sink) с окном на экране.
@@ -27,14 +30,14 @@ type Overlay struct {
 	mu           sync.Mutex
 	answers      map[domain.Origin][]string
 	selected     domain.Origin
-	scroll       int // смещение вверх от «прилипания к низу», px
 	mic          bool
 	loopback     bool
 	buffer       int
 	contextName  string
 	sttInterim   string
 	sttFinals    []string
-	aiActive     bool
+	active       map[domain.Origin]bool // идёт получение ответа по каналу
+	fontSize     int
 	opacity      int
 	clickThrough bool
 	rect         persistState // текущая геометрия (x,y,w,h)
@@ -57,7 +60,9 @@ func New(ctx context.Context, cfg domain.OverlayConfig) *Overlay {
 	o := &Overlay{
 		cfg:          cfg,
 		answers:      make(map[domain.Origin][]string),
+		active:       make(map[domain.Origin]bool),
 		selected:     domain.OriginMic,
+		fontSize:     clampFontSize(cfg.FontSize),
 		opacity:      clampOpacity(cfg.Opacity),
 		clickThrough: cfg.ClickThrough,
 		stopped:      make(chan struct{}),
@@ -111,6 +116,7 @@ func (o *Overlay) Close() {
 // Emit реализует phantom.Sink: обновляет состояние и просит окно перерисоваться.
 func (o *Overlay) Emit(ev domain.Event) {
 	o.mu.Lock()
+	var scrollDelta, pageDelta int
 
 	switch ev.Type {
 	case domain.EventStatus:
@@ -142,10 +148,12 @@ func (o *Overlay) Emit(ev domain.Event) {
 
 	case domain.EventRequestStarted:
 		o.answers[ev.Origin] = append(o.answers[ev.Origin], "")
-		o.scroll = 0
-		o.aiActive = true
-		// Показываем канал, по которому пришёл новый запрос.
-		o.selected = ev.Origin
+		o.active[ev.Origin] = true
+		// Если на выбранной вкладке ещё пусто — показываем новый канал.
+		// Иначе оставляем выбор пользователя, а вкладка подсветится индикатором.
+		if !o.hasContentLocked(o.selected) {
+			o.selected = ev.Origin
+		}
 
 	case domain.EventAnswerDelta:
 		list := o.answers[ev.Origin]
@@ -155,11 +163,10 @@ func (o *Overlay) Emit(ev domain.Event) {
 			list[len(list)-1] += ev.Text
 		}
 		o.answers[ev.Origin] = trimAnswers(list)
-		o.aiActive = true
-		o.scroll = 0 // автопрокрутка к свежему
+		o.active[ev.Origin] = true
 
 	case domain.EventAnswerDone:
-		o.aiActive = false
+		o.active[ev.Origin] = false
 		list := o.answers[ev.Origin]
 		msg := strings.TrimSpace(ev.Message)
 		switch {
@@ -175,20 +182,13 @@ func (o *Overlay) Emit(ev domain.Event) {
 			list = list[:len(list)-1]
 		}
 		o.answers[ev.Origin] = trimAnswers(list)
-		o.scroll = 0
 
 	case domain.EventScroll:
-		// Scroll < 0 — вверх (показать более старое), > 0 — вниз.
-		o.scroll -= ev.Scroll * scrollStep
-		if o.scroll < 0 {
-			o.scroll = 0
-		}
+		// Scroll < 0 — вверх, > 0 — вниз.
+		scrollDelta = ev.Scroll
 
 	case domain.EventNav:
-		o.scroll -= ev.Nav * scrollStep * 4
-		if o.scroll < 0 {
-			o.scroll = 0
-		}
+		pageDelta = ev.Nav
 
 	case domain.EventTab:
 		if n := len(originOrder); n > 0 {
@@ -201,16 +201,14 @@ func (o *Overlay) Emit(ev domain.Event) {
 			}
 			idx = ((idx+ev.Tab)%n + n) % n
 			o.selected = originOrder[idx]
-			o.scroll = 0
 		}
 
 	case domain.EventContextReset:
 		o.answers = make(map[domain.Origin][]string)
 		o.selected = domain.OriginMic
-		o.scroll = 0
 		o.sttInterim = ""
 		o.sttFinals = nil
-		o.aiActive = false
+		o.active = make(map[domain.Origin]bool)
 
 	case domain.EventContext:
 		o.contextName = ev.Context
@@ -225,11 +223,15 @@ func (o *Overlay) Emit(ev domain.Event) {
 	o.mu.Unlock()
 
 	if o.win != nil {
+		if scrollDelta != 0 {
+			o.win.Scroll(scrollDelta)
+		}
+		if pageDelta != 0 {
+			o.win.Page(pageDelta)
+		}
 		o.win.Render()
 	}
 }
-
-const scrollStep = 60
 
 func trimAnswers(list []string) []string {
 	const max = 20
@@ -239,24 +241,30 @@ func trimAnswers(list []string) []string {
 	return list
 }
 
+func (o *Overlay) hasContentLocked(origin domain.Origin) bool {
+	for _, s := range o.answers[origin] {
+		if strings.TrimSpace(s) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // viewData — снимок для рендера.
 type viewData struct {
-	Status   string
 	Body     string
-	Scroll   int
 	Mic      bool
 	Loopback bool
 	Buffer   int
-	AIActive bool
+	Active   map[domain.Origin]bool
+	Context  string
+	Origin   string
 }
 
 // View отдаёт данные для отрисовки (вызывается из UI-потока).
 func (o *Overlay) View() viewData {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-
-	status := fmt.Sprintf("mic %s   loop %s   buf %d   ctx: %s   [%s]",
-		onOff(o.mic), onOff(o.loopback), o.buffer, orDash(o.contextName), originLabel(o.selected))
 
 	var b strings.Builder
 	list := o.answers[o.selected]
@@ -286,29 +294,20 @@ func (o *Overlay) View() viewData {
 		}
 	}
 
+	active := make(map[domain.Origin]bool, len(o.active))
+	for k, v := range o.active {
+		active[k] = v
+	}
+
 	return viewData{
-		Status:   status,
 		Body:     b.String(),
-		Scroll:   o.scroll,
 		Mic:      o.mic,
 		Loopback: o.loopback,
 		Buffer:   o.buffer,
-		AIActive: o.aiActive,
+		Active:   active,
+		Context:  o.contextName,
+		Origin:   originLabel(o.selected),
 	}
-}
-
-func onOff(v bool) string {
-	if v {
-		return "[on] "
-	}
-	return "[off]"
-}
-
-func orDash(s string) string {
-	if strings.TrimSpace(s) == "" {
-		return "-"
-	}
-	return s
 }
 
 func originLabel(o domain.Origin) string {
@@ -360,7 +359,24 @@ func (o *Overlay) ToggleClickThrough() bool {
 	return out
 }
 
-func (o *Overlay) FontSize() int { return o.cfg.FontSize }
+func (o *Overlay) FontSize() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.fontSize
+}
+
+// SetFontSize меняет размер шрифта ответов (в pt) и возвращает новое значение.
+func (o *Overlay) SetFontSize(v int) int {
+	o.mu.Lock()
+	old := o.fontSize
+	o.fontSize = clampFontSize(v)
+	out := o.fontSize
+	o.mu.Unlock()
+	if out != old {
+		o.writeFontSize(out)
+	}
+	return out
+}
 func (o *Overlay) ShowSTT() bool { return o.cfg.ShowSTT }
 func (o *Overlay) AlwaysOnTop() bool {
 	return o.cfg.AlwaysOnTop
@@ -388,14 +404,24 @@ func (o *Overlay) SaveGeometry(x, y, w, h int) {
 	o.writeState()
 }
 
-// ScrollBy прокручивает контент на delta пикселей (положительное — вверх).
-func (o *Overlay) ScrollBy(delta int) {
+// SelectOrigin переключает отображаемый канал ответов (mic/loop/src/txt).
+func (o *Overlay) SelectOrigin(origin domain.Origin) {
 	o.mu.Lock()
-	o.scroll += delta
-	if o.scroll < 0 {
-		o.scroll = 0
-	}
+	o.selected = origin
 	o.mu.Unlock()
+	if o.win != nil {
+		o.win.Render()
+	}
+}
+
+func clampFontSize(v int) int {
+	if v < domain.MinOverlayFontSize {
+		return domain.MinOverlayFontSize
+	}
+	if v > domain.MaxOverlayFontSize {
+		return domain.MaxOverlayFontSize
+	}
+	return v
 }
 
 func clampOpacity(v int) int {

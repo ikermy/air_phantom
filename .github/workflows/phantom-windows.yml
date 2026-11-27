@@ -1,0 +1,74 @@
+name: phantom-windows
+
+on:
+  push:
+    tags: ["phantom-v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+
+      - name: Test
+        run: go test ./...
+
+      - name: Decode signing certificate
+        if: ${{ secrets.WIN_CERT_PFX_BASE64 != '' }}
+        shell: pwsh
+        run: |
+          [IO.File]::WriteAllBytes("$PWD\cert.pfx", [Convert]::FromBase64String("${{ secrets.WIN_CERT_PFX_BASE64 }}"))
+
+      - name: Build MSIX
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}" -replace '^phantom-v', ''
+          if (-not $version) { $version = "0.0.0" }
+          $args = @("-Version", $version)
+          if ("${{ secrets.WIN_CERT_PFX_BASE64 }}" -ne "") {
+            $args += @("-Publisher", "${{ vars.WIN_CERT_PUBLISHER }}")
+            $args += @("-CertPath", "$PWD\cert.pfx")
+            $args += @("-CertPassword", "${{ secrets.WIN_CERT_PASSWORD }}")
+          } else {
+            $args += @("-NoSign")
+          }
+          & pwsh -NoProfile -File scripts/build-msix.ps1 @args
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Generate latest.json
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}" -replace '^phantom-v', ''
+          if (-not $version) { $version = "0.0.0" }
+          $hash = (Get-Content dist/sha256.txt -Raw).Trim()
+          $base = "${{ vars.AIR_CDN_BASE }}"
+          $manifest = @{
+            version = $version
+            released_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            protocol_version = 1
+            platforms = @{
+              "windows-amd64" = @{
+                url = "$base/air_phantom-windows-amd64.msix"
+                sha256 = $hash
+                signature = ""
+                min_supported_version = "1.0.0"
+              }
+              "linux-amd64" = $null
+              "linux-arm64" = $null
+              "macos-amd64" = $null
+              "macos-arm64" = $null
+            }
+          }
+          $manifest | ConvertTo-Json -Depth 8 | Set-Content dist/latest.json -Encoding UTF8
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/air_phantom-windows-amd64.msix
+            dist/sha256.txt
+            dist/latest.json

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
+	"air_phantom/internal/cloud"
 	"air_phantom/internal/console"
 	"air_phantom/internal/db"
 	httpd "air_phantom/internal/delivery/http"
@@ -36,10 +38,14 @@ type App struct {
 	Phantom *phantom.Phantom
 	Hub     *phantom.Hub
 	Server  *httpd.Server
+	cloud   *cloud.GRPC
 
 	baseLogingDone chan struct{} // Разрешает отображать QR код после всех базовых логов
 	exit           chan struct{}
 }
+
+// AgentVersion заполняется из cmd/main.go (ldflags).
+var AgentVersion = "dev"
 
 // New собирает зависимости приложения.
 func New(parent context.Context, cfg *domain.Config) *App {
@@ -68,7 +74,18 @@ func New(parent context.Context, cfg *domain.Config) *App {
 	}
 
 	var engines phantom.Model
-	if dbHost := env.Get("DB_HOST"); dbHost != "" {
+	if cfg.CloudMode() {
+		logger.Info("Cloud mode: api=%s grpc=%s device=%s", cfg.APIURL, cfg.GRPCEndpoint, cfg.DeviceID)
+		logger.Info("Cloud mode: БД/Router не используются, модель и STT — через gateway")
+		if cfg.GRPCEndpoint == "" {
+			logger.Error("Cloud mode: grpc_endpoint не задан — модель/STT/relay недоступны")
+		} else if g, err := cloud.Dial(cfg.GRPCEndpoint, cfg.DeviceToken); err != nil {
+			logger.Error("Cloud mode: gRPC dial: %v", err)
+		} else {
+			a.cloud = g
+			engines = cloud.NewModel(ctx, g)
+		}
+	} else if dbHost := env.Get("DB_HOST"); dbHost != "" {
 		d, err := db.New(ctx)
 		if err != nil {
 			logger.Fatal("Ошибка инициализации БД: %v", err)
@@ -112,6 +129,20 @@ func New(parent context.Context, cfg *domain.Config) *App {
 	}
 
 	ph := phantom.New(ctx, cfg, engines, a.baseLogingDone, sinks...)
+
+	// Cloud relay: события phantom → orchestrator, команды обратно.
+	if a.cloud != nil {
+		sink := cloud.NewRemoteSink(ctx, a.cloud, cfg.DeviceID, AgentVersion, strconv.Itoa(cfg.ProtocolVersion),
+			func(ev domain.Event) {
+				if ev.Command == "resync" {
+					ph.Snapshot()
+					return
+				}
+				ph.HandleCommand(ev)
+			})
+		ph.AddSink(sink)
+		sink.Run()
+	}
 
 	// Phone mode (Android/PWA): HTTP/WS-сервер, QR и телефонный hub.
 	// Выключается через phone.enabled=false — тогда работает только оверлей.
@@ -158,7 +189,51 @@ func New(parent context.Context, cfg *domain.Config) *App {
 		a.Server = httpd.NewServer(cfg, ph, hub)
 	}
 
+	if cfg.CloudMode() {
+		go a.cloudHeartbeat()
+	}
+
 	return a
+}
+
+// cloudHeartbeat держит устройство онлайн и сообщает capabilities в orchestrator.
+func (a *App) cloudHeartbeat() {
+	cl := cloud.New(a.cfg.APIURL, a.cfg.DeviceToken)
+	req := cloud.HeartbeatRequest{
+		AgentVersion:    AgentVersion,
+		ProtocolVersion: a.cfg.ProtocolVersion,
+		Capabilities: map[string]bool{
+			"mic":        true,
+			"loopback":   true,
+			"screenshot": true,
+			"overlay":    a.cfg.Overlay.Enabled,
+			"stt_local":  false,
+		},
+	}
+	req.Outputs.Overlay = a.cfg.Overlay.Enabled
+	req.Outputs.Web = a.cfg.WebOutput()
+
+	send := func() {
+		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+		defer cancel()
+		if err := cl.Heartbeat(ctx, req); err != nil {
+			logger.Warn("Cloud heartbeat: %v", err)
+			return
+		}
+		logger.Debug("Cloud heartbeat: ok")
+	}
+
+	send()
+	t := time.NewTicker(20 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-a.ctx.Done():
+			return
+		case <-t.C:
+			send()
+		}
+	}
 }
 
 // routerEngine адаптирует air-common Router к phantom.Model и умеет
@@ -315,6 +390,9 @@ func (a *App) Run() {
 		<-a.ctx.Done()
 		logger.Info("App: завершение работы...")
 		a.Phantom.Stop()
+		if a.cloud != nil {
+			_ = a.cloud.Close()
+		}
 		if a.DB != nil {
 			a.DB.CloseDoneCh()
 		}

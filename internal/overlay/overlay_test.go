@@ -1,6 +1,8 @@
 package overlay
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,6 +13,7 @@ func newTestOverlay() *Overlay {
 	return &Overlay{
 		cfg:      domain.OverlayConfig{ShowSTT: true},
 		answers:  map[domain.Origin][]string{},
+		active:   map[domain.Origin]bool{},
 		selected: domain.OriginMic,
 		stopped:  make(chan struct{}),
 	}
@@ -41,6 +44,36 @@ func TestTabSwitchesOrigin(t *testing.T) {
 	o.Emit(domain.Event{Type: domain.EventTab, Tab: -1})
 	if o.selected != domain.OriginMic {
 		t.Fatalf("ожидался mic, получено %q", o.selected)
+	}
+}
+
+func TestWriteFontSize(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "phantom.yaml")
+	content := `overlay:
+  enabled: true
+  font_size: 18  # размер шрифта
+  opacity: 235
+
+phone:
+  enabled: true
+`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o := &Overlay{cfg: domain.OverlayConfig{Source: path}}
+	o.writeFontSize(24)
+
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(got)
+	if !strings.Contains(text, "font_size: 24  # размер шрифта") {
+		t.Errorf("font_size не обновился с сохранением комментария:\n%s", text)
+	}
+	if !strings.Contains(text, "phone:\n  enabled: true") {
+		t.Errorf("остальной конфиг повреждён:\n%s", text)
 	}
 }
 

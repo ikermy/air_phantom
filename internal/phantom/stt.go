@@ -21,7 +21,7 @@ const wavMimeType = "audio/wav"
 // MVP: batch-режим (после сегмента). Realtime-STT — следующий этап.
 type STT struct {
 	model    Model
-	uid uint64
+	uid      uint64
 	onResult func(source domain.Source, text string, final bool)
 
 	mu      sync.Mutex

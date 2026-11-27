@@ -21,7 +21,7 @@ const realtimeDebounce = 900 * time.Millisecond
 // вернёт ошибку на Start — тогда ядро использует batch-STT (stt.go).
 type RealtimeSTT struct {
 	model        Model
-	uid uint64
+	uid          uint64
 	onTranscript func(source domain.Source, text string, final bool)
 
 	mu       sync.Mutex

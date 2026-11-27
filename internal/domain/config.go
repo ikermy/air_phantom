@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -13,14 +14,26 @@ import (
 // Config — корневая конфигурация air_phantom (config/phantom.yml).
 type Config struct {
 	// Source — путь к фактически загруженному файлу ("" — значения по умолчанию).
-	Source   string        `yaml:"-"`
-	TestMode bool          `yaml:"test_mode"`
-	UID      uint64        `yaml:"uid"`
-	Language string        `yaml:"language"`
-	Server   ServerConfig  `yaml:"server"`
-	Audio    AudioConfig   `yaml:"audio"`
-	Image    ImageConfig   `yaml:"image"`
-	Overlay  OverlayConfig `yaml:"overlay"`
+	Source   string `yaml:"-"`
+	TestMode bool   `yaml:"test_mode"`
+	// Mode: "local" (dev, DB/Router) или "cloud" (production, gateway).
+	// Пустое значение = local для обратной совместимости.
+	Mode string `yaml:"mode"`
+	// Cloud-настройки (используются при Mode=cloud).
+	APIURL          string `yaml:"api_url"`
+	GRPCEndpoint    string `yaml:"grpc_endpoint"`
+	ProtocolVersion int    `yaml:"protocol_version"`
+	// Output: overlay | web | both. Пусто — используются overlay.enabled/phone.enabled.
+	Output string `yaml:"output"`
+	// DeviceID/DeviceToken заполняются enrollment'ом, не читаются из yaml.
+	DeviceID    string        `yaml:"-"`
+	DeviceToken string        `yaml:"-"`
+	UID         uint64        `yaml:"uid"`
+	Language    string        `yaml:"language"`
+	Server      ServerConfig  `yaml:"server"`
+	Audio       AudioConfig   `yaml:"audio"`
+	Image       ImageConfig   `yaml:"image"`
+	Overlay     OverlayConfig `yaml:"overlay"`
 	// Phone — Android-приложение/PWA (HTTP/WS-сервер и QR). nil — включено
 	// (обратная совместимость со старыми конфигами без блока phone).
 	Phone    *PhoneConfig    `yaml:"phone"`
@@ -92,6 +105,8 @@ type OverlayConfig struct {
 	// StatePath/Persist — сохранение геометрии/прозрачности/режима между запусками.
 	StatePath string `yaml:"state_path"`
 	Persist   bool   `yaml:"persist"`
+	// Source — путь к phantom.yaml (для сохранения font_size). Не из yaml.
+	Source string `yaml:"-"`
 }
 
 type HotkeysConfig struct {
@@ -128,20 +143,77 @@ func Load(path string) (*Config, error) {
 			return nil, fmt.Errorf("phantom config %s: %w", used, err)
 		}
 		c.Source = used
+		c.Overlay.Source = used
 	}
 	c.applyDefaults()
 	return c, nil
 }
 
+// EnsureUserConfig копирует шаблон phantom.example.yaml в пользовательский
+// каталог данных при первом запуске (MSIX не даёт писать рядом с exe).
+// Возвращает путь к пользовательскому phantom.yaml, если он существует/создан.
+func EnsureUserConfig() (string, error) {
+	dir := strings.TrimSpace(os.Getenv("PHANTOM_DATA_DIR"))
+	if dir == "" {
+		base := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
+		if base == "" {
+			base = strings.TrimSpace(os.Getenv("APPDATA"))
+		}
+		if base == "" {
+			return "", nil
+		}
+		dir = filepath.Join(base, "air_phantom")
+	}
+	dst := filepath.Join(dir, "phantom.yaml")
+	if _, err := os.Stat(dst); err == nil {
+		return dst, nil
+	}
+	srcCandidates := []string{"phantom.example.yaml", "config/phantom.example.yaml"}
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		srcCandidates = append([]string{
+			filepath.Join(dir, "phantom.example.yaml"),
+			filepath.Join(dir, "config", "phantom.example.yaml"),
+		}, srcCandidates...)
+	}
+	for _, src := range srcCandidates {
+		data, err := os.ReadFile(src)
+		if err != nil {
+			continue
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", fmt.Errorf("config dir: %w", err)
+		}
+		if err := os.WriteFile(dst, data, 0o600); err != nil {
+			return "", fmt.Errorf("config copy: %w", err)
+		}
+		return dst, nil
+	}
+	return "", nil
+}
+
 // FindConfig возвращает первый существующий файл конфигурации среди кандидатов.
 // Если ничего не найдено — возвращает первый кандидат (для понятного сообщения).
 func FindConfig() string {
-	candidates := []string{
+	candidates := []string{}
+	if dir := strings.TrimSpace(os.Getenv("PHANTOM_DATA_DIR")); dir != "" {
+		candidates = append(candidates,
+			filepath.Join(dir, "phantom.yaml"),
+			filepath.Join(dir, "phantom.yml"),
+		)
+	}
+	if dir := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); dir != "" {
+		candidates = append(candidates,
+			filepath.Join(dir, "air_phantom", "phantom.yaml"),
+			filepath.Join(dir, "air_phantom", "phantom.yml"),
+		)
+	}
+	candidates = append(candidates,
 		"config/phantom.yml",
 		"config/phantom.yaml",
 		"phantom.yml",
 		"phantom.yaml",
-	}
+	)
 	for _, p := range candidates {
 		if _, err := os.Stat(p); err == nil {
 			return p
@@ -210,6 +282,12 @@ func (c *Config) applyDefaults() {
 	if c.Overlay.FontSize <= 0 {
 		c.Overlay.FontSize = DefaultOverlayFontSize
 	}
+	if c.Overlay.FontSize < MinOverlayFontSize {
+		c.Overlay.FontSize = MinOverlayFontSize
+	}
+	if c.Overlay.FontSize > MaxOverlayFontSize {
+		c.Overlay.FontSize = MaxOverlayFontSize
+	}
 	if c.Overlay.Opacity == 0 {
 		c.Overlay.Opacity = DefaultOverlayOpacity
 	}
@@ -228,6 +306,18 @@ func (c *Config) applyDefaults() {
 	if c.Audio.SegmentMS <= 0 {
 		c.Audio.SegmentMS = DefaultSegmentMS
 	}
+	if c.Mode == "" {
+		c.Mode = "local"
+	}
+	if c.ProtocolVersion == 0 {
+		c.ProtocolVersion = 1
+	}
+	// service.output — единственный переключатель режимов вывода в cloud.
+	// В local-режиме без output сохраняем историческое overlay.enabled/phone.enabled.
+	if c.Mode == "cloud" && c.Output == "" {
+		c.Output = "both"
+	}
+	c.ApplyOutput()
 	if c.UID == 0 {
 		c.UID = 1
 	}
@@ -294,6 +384,36 @@ func (c *Config) PhoneEnabled() bool {
 		return true
 	}
 	return c.Phone.Enabled
+}
+
+// CloudMode сообщает, что агент работает через облачный gateway (без БД).
+func (c *Config) CloudMode() bool {
+	return c.Mode == "cloud"
+}
+
+// WebOutput сообщает, что выбран вывод в web-viewer.
+func (c *Config) WebOutput() bool {
+	return c.Output == "web" || c.Output == "both"
+}
+
+// ApplyOutput применяет service.output к overlay/phone.
+// В cloud-режиме локальный HTTP-сервер (phone) всегда выключен: web-viewer
+// живёт в air_front.
+func (c *Config) ApplyOutput() {
+	if c.Mode == "cloud" {
+		if c.Output == "" {
+			c.Output = "both"
+		}
+		c.Phone = &PhoneConfig{Enabled: false}
+	}
+	switch c.Output {
+	case "overlay":
+		c.Overlay.Enabled = true
+	case "web":
+		c.Overlay.Enabled = false
+	case "both":
+		c.Overlay.Enabled = true
+	}
 }
 
 // EnsureToken возвращает токен доступа, генерируя его при отсутствии.

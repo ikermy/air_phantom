@@ -6,7 +6,7 @@ require (
 	github.com/gen2brain/malgo v0.11.28
 	github.com/go-sql-driver/mysql v1.10.2
 	github.com/gorilla/websocket v1.5.3
-	github.com/ikermy/air-common/v2 v2.0.4
+	github.com/ikermy/air-common/v2 v2.1.0
 	github.com/ikermy/air-logger/v2 v2.1.6
 	github.com/kbinani/screenshot v0.0.0-20250624051815-089614a94018
 	github.com/prometheus/client_golang v1.24.1

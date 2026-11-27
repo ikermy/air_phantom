@@ -237,13 +237,32 @@ func (p *Phantom) registerHotkeys() {
 		{Key: domain.HotkeyResetContext, Combo: p.cfg.Hotkey(domain.HotkeyResetContext), Label: domain.HotkeyLabel(domain.HotkeyResetContext)},
 		{Key: domain.HotkeySendSelection, Combo: p.cfg.Hotkey(domain.HotkeySendSelection), Label: domain.HotkeyLabel(domain.HotkeySendSelection)},
 	}
+	// Ctrl+Shift+1..9 — быстрый выбор контекста по порядку contexts[].
+	limit := len(p.cfg.Contexts)
+	if limit > 9 {
+		limit = 9
+	}
+	for i := 1; i <= limit; i++ {
+		actions = append(actions, HotkeyAction{
+			Key:   fmt.Sprintf("%s%d", contextHotkeyPrefix, i),
+			Combo: fmt.Sprintf("ctrl+shift+%d", i),
+			Label: fmt.Sprintf("контекст %d: %s", i, p.cfg.Contexts[i-1].Name),
+		})
+	}
 	p.hotkeys = NewHotkeys(actions, p.runAction, p.runRelease, p.doneCh)
 	if err := p.hotkeys.Start(); err != nil {
 		logger.Error("Phantom: горячие клавиши недоступны: %v", err)
 	}
 }
 
+// contextHotkeyPrefix — префикс ключей хоткеев выбора контекста (context_1..9).
+const contextHotkeyPrefix = "context_"
+
 func (p *Phantom) runAction(a HotkeyAction) {
+	if n, ok := contextHotkeyIndex(a.Key); ok {
+		p.ActivateContext(n)
+		return
+	}
 	switch a.Key {
 	case domain.HotkeyToggleMic:
 		if a.Hold {
@@ -276,6 +295,18 @@ func (p *Phantom) runAction(a HotkeyAction) {
 	case domain.HotkeySendSelection:
 		p.SendSelection()
 	}
+}
+
+// contextHotkeyIndex разбирает ключ вида "context_3" → 3.
+func contextHotkeyIndex(key string) (int, bool) {
+	if !strings.HasPrefix(key, contextHotkeyPrefix) {
+		return 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimPrefix(key, contextHotkeyPrefix))
+	if err != nil || n < 1 || n > 9 {
+		return 0, false
+	}
+	return n, true
 }
 
 // ResetContext сбрасывает контекст: следующие запросы пойдут в новый dialogID,
@@ -478,6 +509,15 @@ func (p *Phantom) SetContext(name string) bool {
 	return true
 }
 
+// ActivateContext переключает контекст по номеру (1-based) из contexts[].
+func (p *Phantom) ActivateContext(n int) {
+	if n < 1 || n > len(p.cfg.Contexts) {
+		p.emit(domain.Event{Type: domain.EventError, Message: fmt.Sprintf("контекст %d не задан", n)})
+		return
+	}
+	p.SetContext(p.cfg.Contexts[n-1].Name)
+}
+
 // SetPrompt задаёт произвольный системный промпт.
 func (p *Phantom) SetPrompt(prompt string) {
 	p.mu.Lock()
@@ -535,6 +575,13 @@ func (p *Phantom) Status() domain.Event {
 
 // Contexts возвращает список доступных контекстов.
 func (p *Phantom) Contexts() []domain.ContextConfig { return p.cfg.Contexts }
+
+// Snapshot повторно отправляет текущее состояние (status + contexts) во все sinks.
+// Используется relay'ем, когда viewer подключается позже агента.
+func (p *Phantom) Snapshot() {
+	p.emit(p.Status())
+	p.emit(domain.Event{Type: domain.EventInfo, Message: "contexts", Contexts: p.Contexts()})
+}
 
 func (p *Phantom) onAudio(source domain.Source, pcm []byte) {
 	if source == domain.SourceMic && len(pcm) > 0 && p.micDataOnce.CompareAndSwap(false, true) {

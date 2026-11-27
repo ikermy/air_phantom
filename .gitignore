@@ -76,3 +76,4 @@ temp/
 # GoLand IDE related files
 *.iml
 out/
+go.work.sum

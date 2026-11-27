@@ -5,6 +5,7 @@ package overlay
 import (
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -18,8 +19,16 @@ import (
 // --- Win32 константы ---
 
 const (
-	wsPopup   = 0x80000000
-	wsVisible = 0x10000000
+	wsPopup        = 0x80000000
+	wsVisible      = 0x10000000
+	wsChild        = 0x40000000
+	wsClipChildren = 0x02000000
+	wsVScroll      = 0x00200000
+
+	esMultiline   = 0x0004
+	esAutoVScroll = 0x0040
+	esNoHideSel   = 0x0100
+	esReadOnly    = 0x0800
 
 	wsExTopmost     = 0x00000008
 	wsExTransparent = 0x00000020
@@ -29,6 +38,8 @@ const (
 
 	// GWL_EXSTYLE = -20 (two's complement, low 32 bits).
 	gwlExStyle = 0xFFFFFFEC
+	// GWLP_WNDPROC = -4.
+	gwlWndProc = 0xFFFFFFFC
 
 	swShow = 5
 
@@ -38,19 +49,23 @@ const (
 	swpNoActivate   = 0x0010
 	swpFrameChanged = 0x0020
 
-	wmPaint         = 0x000F
-	wmEraseBkgnd    = 0x0014
-	wmGetMinMaxInfo = 0x0024
-	wmSize          = 0x0005
-	wmMove          = 0x0003
-	wmClose         = 0x0010
-	wmDestroy       = 0x0002
-	wmNCHitTest     = 0x0084
-	wmLButtonDown   = 0x0201
-	wmMouseWheel    = 0x020A
-	wmExitSizeMove  = 0x0232
-	wmApp           = 0x8000
-	wmOverlayRender = wmApp + 1
+	wmPaint          = 0x000F
+	wmEraseBkgnd     = 0x0014
+	wmGetMinMaxInfo  = 0x0024
+	wmSetFont        = 0x0030
+	wmSize           = 0x0005
+	wmVScroll        = 0x0115
+	wmCtlColorEdit   = 0x0133
+	wmCtlColorStatic = 0x0138
+	wmMove           = 0x0003
+	wmClose          = 0x0010
+	wmDestroy        = 0x0002
+	wmNCHitTest      = 0x0084
+	wmLButtonDown    = 0x0201
+	wmMouseWheel     = 0x020A
+	wmExitSizeMove   = 0x0232
+	wmApp            = 0x8000
+	wmOverlayRender  = wmApp + 1
 
 	htClient      = 1
 	htCaption     = 2
@@ -62,6 +77,17 @@ const (
 	htBottom      = 15
 	htBottomLeft  = 16
 	htBottomRight = 17
+
+	sbVert     = 1
+	sbLineUp   = 0
+	sbLineDown = 1
+	sbPageUp   = 2
+	sbPageDown = 3
+	sbTop      = 6
+	sbBottom   = 7
+
+	emGetSel = 0x00B0
+	emSetSel = 0x00B1
 
 	lwaAlpha = 0x00000002
 
@@ -91,6 +117,8 @@ const (
 
 	smCXScreen = 0
 	smCYScreen = 1
+
+	vkControl = 0x11
 )
 
 // COLORREF = 0x00BBGGRR
@@ -106,6 +134,8 @@ const (
 	colLoop    uint32 = 0x00C5BEB0 // #b0bec5
 	colBuffer  uint32 = 0x00F3EDE6 // #e6edf3
 	colSparkle uint32 = 0x004FD5FF // #ffd54f
+	colOff     uint32 = 0x006E635A // #5a636e (выключено)
+	colTabSel  uint32 = 0x00EB6F1F // #1f6feb (выбранная вкладка)
 )
 
 // --- Win32 структуры ---
@@ -189,6 +219,13 @@ var (
 	procSetWindowRgn     = user32.NewProc("SetWindowRgn")
 	procGetSystemMetrics = user32.NewProc("GetSystemMetrics")
 	procGetDpiForWindow  = user32.NewProc("GetDpiForWindow")
+	procSendMessageW     = user32.NewProc("SendMessageW")
+	procMoveWindow       = user32.NewProc("MoveWindow")
+	procSetWindowTextW   = user32.NewProc("SetWindowTextW")
+	procSetFocus         = user32.NewProc("SetFocus")
+	procGetAsyncKeyState = user32.NewProc("GetAsyncKeyState")
+	procShowScrollBar    = user32.NewProc("ShowScrollBar")
+	procCallWindowProcW  = user32.NewProc("CallWindowProcW")
 
 	procSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
 	procSetProcessDPIAware            = user32.NewProc("SetProcessDPIAware")
@@ -210,6 +247,7 @@ var (
 	procSelectObject           = gdi32.NewProc("SelectObject")
 	procDeleteDC               = gdi32.NewProc("DeleteDC")
 	procSetBkMode              = gdi32.NewProc("SetBkMode")
+	procSetBkColor             = gdi32.NewProc("SetBkColor")
 	procSetTextColor           = gdi32.NewProc("SetTextColor")
 	procBitBlt                 = gdi32.NewProc("BitBlt")
 	procCreateFontW            = gdi32.NewProc("CreateFontW")
@@ -230,10 +268,16 @@ var (
 type overlayWindow struct {
 	o *Overlay
 
-	hInst    windows.Handle
-	content  windows.Handle
-	chrome   windows.Handle
-	chromeAt atomic.Uintptr
+	hInst       windows.Handle
+	content     windows.Handle
+	chrome      windows.Handle
+	edit        windows.Handle
+	editAt      atomic.Uintptr
+	editOldProc uintptr
+	editFont    uintptr
+	bgBrush     uintptr
+	lastText    string
+	chromeAt    atomic.Uintptr
 
 	barH   int32
 	border int32
@@ -241,6 +285,7 @@ type overlayWindow struct {
 	minH   int32
 
 	buttons  [4]winRect // CT, opacity-, opacity+, close
+	tabs     [4]winRect // mic, loop, src, txt
 	affinity uint32
 	ready    bool
 }
@@ -351,21 +396,23 @@ func (w *overlayWindow) init() error {
 	}
 	inner := w.innerRect(outer)
 
-	exContent := uint32(wsExToolWindow | wsExNoActivate | wsExLayered)
+	// В интерактивном режиме окно ответов может получать фокус (для выделения
+	// текста и Ctrl+C), в click-through — не активируется и пропускает клики.
+	exContent := uint32(wsExToolWindow | wsExLayered)
 	exChrome := uint32(wsExToolWindow | wsExNoActivate | wsExLayered)
 	if w.o.AlwaysOnTop() {
 		exContent |= wsExTopmost
 		exChrome |= wsExTopmost
 	}
 	if w.o.ClickThrough() {
-		exContent |= wsExTransparent
+		exContent |= wsExTransparent | wsExNoActivate
 	}
 
 	content, _, err := procCreateWindowExW.Call(
 		uintptr(exContent),
 		uintptr(unsafe.Pointer(clsPtr)),
 		uintptr(unsafe.Pointer(titlePtr)),
-		uintptr(wsPopup|wsVisible),
+		uintptr(wsPopup|wsVisible|wsClipChildren),
 		uintptr(inner.Left), uintptr(inner.Top),
 		uintptr(inner.Right-inner.Left), uintptr(inner.Bottom-inner.Top),
 		0, 0, uintptr(w.hInst), 0,
@@ -375,6 +422,34 @@ func (w *overlayWindow) init() error {
 	}
 	w.content = windows.Handle(content)
 	winByHwnd.Store(w.content, w)
+
+	// Нативный read-only EDIT: выделение мышью, Ctrl+C, контекстное меню.
+	editClass, _ := syscall.UTF16PtrFromString("EDIT")
+	edit, _, err := procCreateWindowExW.Call(
+		0,
+		uintptr(unsafe.Pointer(editClass)),
+		0,
+		uintptr(wsChild|wsVisible|wsVScroll|esMultiline|esReadOnly|esAutoVScroll|esNoHideSel),
+		10, 10,
+		uintptr(inner.Right-inner.Left-20), uintptr(inner.Bottom-inner.Top-20),
+		uintptr(w.content), 0, uintptr(w.hInst), 0,
+	)
+	if edit == 0 {
+		return fmt.Errorf("CreateWindowEx(edit): %v", err)
+	}
+	w.edit = windows.Handle(edit)
+	w.editAt.Store(edit)
+	winByHwnd.Store(w.edit, w)
+	// Сабкласс EDIT: колесо мыши превращаем в WM_VSCROLL.
+	w.editOldProc, _, _ = procSetWindowLongPtrW.Call(
+		uintptr(w.edit), uintptr(gwlWndProc), windows.NewCallback(editWndProc))
+	w.bgBrush, _, _ = procCreateSolidBrush.Call(uintptr(colBg))
+	w.editFont = createFont(w.fontPx(w.o.FontSize()), "Consolas")
+	if w.editFont != 0 {
+		procSendMessageW.Call(uintptr(w.edit), wmSetFont, w.editFont, 1)
+	}
+	// Скроллбар нужен EDIT для прокрутки колесом, но визуально скрываем.
+	procShowScrollBar.Call(uintptr(w.edit), sbVert, 0)
 
 	chrome, _, err := procCreateWindowExW.Call(
 		uintptr(exChrome),
@@ -400,6 +475,8 @@ func (w *overlayWindow) init() error {
 	w.updateRegion()
 	w.applyOpacity()
 	w.applyAffinity()
+	w.layoutEdit()
+	w.updateEditText()
 
 	procShowWindow.Call(uintptr(w.chrome), swShow)
 	procShowWindow.Call(uintptr(w.content), swShow)
@@ -454,6 +531,99 @@ func (w *overlayWindow) followChrome() {
 	w.updateRegion()
 }
 
+// layoutEdit растягивает EDIT на клиентскую область content с отступами.
+func (w *overlayWindow) layoutEdit() {
+	if w.content == 0 || w.edit == 0 {
+		return
+	}
+	var rc winRect
+	procGetClientRect.Call(uintptr(w.content), uintptr(unsafe.Pointer(&rc)))
+	const pad = int32(8)
+	cw := rc.Right - rc.Left - 2*pad
+	ch := rc.Bottom - rc.Top - 2*pad
+	if cw < 10 {
+		cw = 10
+	}
+	if ch < 10 {
+		ch = 10
+	}
+	procMoveWindow.Call(uintptr(w.edit),
+		uintptr(pad), uintptr(pad), uintptr(cw), uintptr(ch), 1)
+}
+
+// updateEditText обновляет текст ответов в EDIT и прокручивает к свежему.
+func (w *overlayWindow) updateEditText() {
+	if w.edit == 0 {
+		return
+	}
+	vd := w.o.View()
+	if vd.Body == w.lastText {
+		return
+	}
+	w.lastText = vd.Body
+	// Сохраняем пользовательское выделение при стриме.
+	var selStart, selEnd uint32
+	procSendMessageW.Call(uintptr(w.edit), emGetSel,
+		uintptr(unsafe.Pointer(&selStart)), uintptr(unsafe.Pointer(&selEnd)))
+
+	// EDIT ожидает CRLF для переводов строк.
+	body := strings.ReplaceAll(vd.Body, "\r\n", "\n")
+	body = strings.ReplaceAll(body, "\n", "\r\n")
+	p, _ := syscall.UTF16PtrFromString(body)
+	procSetWindowTextW.Call(uintptr(w.edit), uintptr(unsafe.Pointer(p)))
+
+	if selEnd > selStart {
+		procSendMessageW.Call(uintptr(w.edit), emSetSel, uintptr(selStart), uintptr(selEnd))
+	} else {
+		// Автопрокрутка к свежему ответу, если ничего не выделено.
+		procSendMessageW.Call(uintptr(w.edit), wmVScroll, sbBottom, 0)
+	}
+}
+
+// Scroll — прокрутка строками (вызывается из Emit, вне UI-потока).
+func (w *overlayWindow) Scroll(delta int) {
+	h := w.editAt.Load()
+	if h == 0 || delta == 0 {
+		return
+	}
+	code := uintptr(sbLineUp)
+	if delta > 0 {
+		code = sbLineDown
+	}
+	n := delta
+	if n < 0 {
+		n = -n
+	}
+	if n > 30 {
+		n = 30
+	}
+	for i := 0; i < n; i++ {
+		procSendMessageW.Call(h, wmVScroll, code, 0)
+	}
+}
+
+// Page — прокрутка страницами.
+func (w *overlayWindow) Page(delta int) {
+	h := w.editAt.Load()
+	if h == 0 || delta == 0 {
+		return
+	}
+	code := uintptr(sbPageUp)
+	if delta > 0 {
+		code = sbPageDown
+	}
+	n := delta
+	if n < 0 {
+		n = -n
+	}
+	if n > 10 {
+		n = 10
+	}
+	for i := 0; i < n; i++ {
+		procSendMessageW.Call(h, wmVScroll, code, 0)
+	}
+}
+
 // updateRegion пересчитывает «рамку с дыркой» chrome под текущий размер.
 func (w *overlayWindow) updateRegion() {
 	if w.chrome == 0 {
@@ -494,15 +664,33 @@ func (w *overlayWindow) applyOpacity() {
 	procSetLayeredWindowAttributes.Call(uintptr(w.chrome), 0, a, lwaAlpha)
 }
 
+// applyFont пересоздаёт шрифт EDIT после изменения размера.
+func (w *overlayWindow) applyFont() {
+	if w.edit == 0 {
+		return
+	}
+	old := w.editFont
+	w.editFont = createFont(w.fontPx(w.o.FontSize()), "Consolas")
+	if w.editFont != 0 {
+		procSendMessageW.Call(uintptr(w.edit), wmSetFont, w.editFont, 1)
+	}
+	if old != 0 {
+		procDeleteObject.Call(old)
+	}
+	w.layoutEdit()
+}
+
 func (w *overlayWindow) applyClickThrough(on bool) {
 	if w.content == 0 {
 		return
 	}
 	ex, _, _ := procGetWindowLongPtrW.Call(uintptr(w.content), uintptr(gwlExStyle))
 	if on {
-		ex |= wsExTransparent
+		// Сквозные клики: не активируемся и пропускаем мышь.
+		ex |= wsExTransparent | wsExNoActivate
 	} else {
-		ex &^= wsExTransparent
+		// Интерактивный режим: можно ставить фокус и выделять текст.
+		ex &^= wsExTransparent | wsExNoActivate
 	}
 	procSetWindowLongPtrW.Call(uintptr(w.content), uintptr(gwlExStyle), ex)
 	// Применяем стиль немедленно (изменение ex-style требует frame change).
@@ -571,14 +759,23 @@ func (w *overlayWindow) layoutButtons(cw int32) {
 	lx += bw + gap
 	w.buttons[2] = winRect{lx, by, lx + bw, by + bh}
 
+	// Вкладки каналов: mic / loop / src / txt.
+	tw := [4]int32{34, 46, 34, 34}
+	tx := lx + bw + 10
+	for i := range w.tabs {
+		w.tabs[i] = winRect{tx, by, tx + tw[i], by + bh}
+		tx += tw[i] + 4
+	}
+	tabsEnd := tx - 4
+
 	// Правая группа: click-through и закрытие (крестик — крайний справа).
 	rx := cw - pad
 	rx -= bw
 	w.buttons[3] = winRect{rx, by, rx + bw, by + bh}
 	rx -= gap
-	ctw := int32(64)
+	ctw := int32(32)
 	rx -= ctw
-	if min := lx + bw + gap; rx < min {
+	if min := tabsEnd + 8; rx < min {
 		rx = min
 	}
 	w.buttons[0] = winRect{rx, by, rx + ctw, by + bh}
@@ -631,6 +828,11 @@ func (w *overlayWindow) hitTest(lp uintptr) uintptr {
 				return htClient
 			}
 		}
+		for _, tr := range w.tabs {
+			if cx >= tr.Left && cx < tr.Right && cy >= tr.Top && cy < tr.Bottom {
+				return htClient
+			}
+		}
 		return htCaption
 	}
 	return htClient
@@ -646,6 +848,12 @@ func (w *overlayWindow) onChromeClick(lp uintptr) {
 	var rc winRect
 	procGetClientRect.Call(uintptr(w.chrome), uintptr(unsafe.Pointer(&rc)))
 	w.layoutButtons(rc.Right - rc.Left)
+	// Ctrl зажат → −/+ меняют размер шрифта, иначе — прозрачность.
+	ctrl := false
+	if k, _, _ := procGetAsyncKeyState.Call(vkControl); int16(k) < 0 {
+		ctrl = true
+	}
+
 	for i, br := range w.buttons {
 		if cx < br.Left || cx >= br.Right || cy < br.Top || cy >= br.Bottom {
 			continue
@@ -655,11 +863,23 @@ func (w *overlayWindow) onChromeClick(lp uintptr) {
 			w.applyClickThrough(w.o.ToggleClickThrough())
 			logger.Info("Overlay: click_through=%v", w.o.ClickThrough())
 		case 1:
-			w.o.SetOpacity(w.o.Opacity() - 20)
-			w.applyOpacity()
+			if ctrl {
+				w.o.SetFontSize(w.o.FontSize() - 1)
+				w.applyFont()
+				logger.Info("Overlay: font_size=%d", w.o.FontSize())
+			} else {
+				w.o.SetOpacity(w.o.Opacity() - 20)
+				w.applyOpacity()
+			}
 		case 2:
-			w.o.SetOpacity(w.o.Opacity() + 20)
-			w.applyOpacity()
+			if ctrl {
+				w.o.SetFontSize(w.o.FontSize() + 1)
+				w.applyFont()
+				logger.Info("Overlay: font_size=%d", w.o.FontSize())
+			} else {
+				w.o.SetOpacity(w.o.Opacity() + 20)
+				w.applyOpacity()
+			}
 		case 3:
 			// Экстренное закрытие окна.
 			logger.Info("Overlay: окно закрыто кнопкой")
@@ -670,9 +890,76 @@ func (w *overlayWindow) onChromeClick(lp uintptr) {
 		procInvalidateRect.Call(uintptr(w.chrome), 0, 0)
 		return
 	}
+
+	// Клик по вкладке канала переключает отображаемые ответы.
+	for i, tr := range w.tabs {
+		if cx < tr.Left || cx >= tr.Right || cy < tr.Top || cy >= tr.Bottom {
+			continue
+		}
+		if i < len(originOrder) {
+			w.o.SelectOrigin(originOrder[i])
+		}
+		if w.content != 0 {
+			procInvalidateRect.Call(uintptr(w.content), 0, 0)
+		}
+		procInvalidateRect.Call(uintptr(w.chrome), 0, 0)
+		return
+	}
 }
 
 // --- WndProc ---
+
+// editWndProc — сабкласс нативного EDIT. Колесо мыши прокручивает текст
+// через WM_VSCROLL (работает независимо от фокуса и системных настроек).
+func editWndProc(hwnd windows.Handle, msg uint32, wp, lp uintptr) uintptr {
+	v, ok := winByHwnd.Load(hwnd)
+	var w *overlayWindow
+	if ok {
+		w, _ = v.(*overlayWindow)
+	}
+
+	switch msg {
+	case wmMouseWheel:
+		if w != nil && w.edit != 0 {
+			w.scrollWheel(wp)
+		}
+		return 0
+	case wmDestroy:
+		winByHwnd.Delete(hwnd)
+	}
+
+	if w == nil {
+		r, _, _ := procDefWindowProcW.Call(uintptr(hwnd), uintptr(msg), wp, lp)
+		return r
+	}
+	r, _, _ := procCallWindowProcW.Call(w.editOldProc, uintptr(hwnd), uintptr(msg), wp, lp)
+	return r
+}
+
+func (w *overlayWindow) scrollWheel(wp uintptr) {
+	delta := int32(int16(uint16((wp >> 16) & 0xffff)))
+	notches := int(delta) / 120
+	if notches == 0 {
+		if delta > 0 {
+			notches = 1
+		} else if delta < 0 {
+			notches = -1
+		} else {
+			return
+		}
+	}
+	code := uintptr(sbLineUp)
+	if notches < 0 {
+		code = sbLineDown
+		notches = -notches
+	}
+	if notches > 10 {
+		notches = 10
+	}
+	for i := 0; i < notches; i++ {
+		procSendMessageW.Call(uintptr(w.edit), wmVScroll, code, 0)
+	}
+}
 
 func overlayWndProc(hwnd windows.Handle, msg uint32, wp, lp uintptr) uintptr {
 	v, ok := winByHwnd.Load(hwnd)
@@ -695,16 +982,27 @@ func overlayWndProc(hwnd windows.Handle, msg uint32, wp, lp uintptr) uintptr {
 		}
 		return htClient
 	case wmLButtonDown:
-		if w != nil && hwnd == w.chrome {
-			w.onChromeClick(lp)
+		if w != nil {
+			switch {
+			case hwnd == w.chrome:
+				w.onChromeClick(lp)
+			case hwnd == w.content && w.edit != 0:
+				// Клик по области ответов — фокус на текст (Ctrl+C после выделения).
+				procSetFocus.Call(uintptr(w.edit))
+			}
 		}
 		return 0
 	case wmMouseWheel:
-		if w != nil && hwnd == w.content {
-			wheel := int32(int16(uint16((wp >> 16) & 0xffff)))
-			w.o.ScrollBy(int(wheel) / 120 * scrollStep)
-			procInvalidateRect.Call(uintptr(w.content), 0, 0)
+		// Колесо над отступами контента — пробрасываем в EDIT.
+		if w != nil && hwnd == w.content && w.edit != 0 {
+			procSendMessageW.Call(uintptr(w.edit), wmMouseWheel, wp, lp)
 			return 0
+		}
+	case wmCtlColorStatic, wmCtlColorEdit:
+		if w != nil && w.bgBrush != 0 {
+			procSetTextColor.Call(wp, uintptr(colText))
+			procSetBkColor.Call(wp, uintptr(colBg))
+			return w.bgBrush
 		}
 	case wmGetMinMaxInfo:
 		if w != nil && hwnd == w.chrome {
@@ -725,6 +1023,9 @@ func overlayWndProc(hwnd windows.Handle, msg uint32, wp, lp uintptr) uintptr {
 			if hwnd == w.chrome {
 				w.followChrome()
 			}
+			if hwnd == w.content {
+				w.layoutEdit()
+			}
 			procInvalidateRect.Call(uintptr(hwnd), 0, 0)
 			return 0
 		}
@@ -735,6 +1036,7 @@ func overlayWndProc(hwnd windows.Handle, msg uint32, wp, lp uintptr) uintptr {
 		return 0
 	case wmOverlayRender:
 		if w != nil {
+			w.updateEditText()
 			if w.content != 0 {
 				procInvalidateRect.Call(uintptr(w.content), 0, 0)
 			}
@@ -747,8 +1049,8 @@ func overlayWndProc(hwnd windows.Handle, msg uint32, wp, lp uintptr) uintptr {
 		if w != nil && hwnd == w.chrome {
 			if w.content != 0 {
 				c := w.content
-				w.content = 0
 				procDestroyWindow.Call(uintptr(c))
+				w.content = 0
 			}
 			w.chromeAt.Store(0)
 		}
@@ -756,9 +1058,23 @@ func overlayWndProc(hwnd windows.Handle, msg uint32, wp, lp uintptr) uintptr {
 		return 0
 	case wmDestroy:
 		winByHwnd.Delete(hwnd)
-		if w != nil && hwnd == w.chrome {
-			w.chromeAt.Store(0)
-			procPostQuitMessage.Call(0)
+		if w != nil {
+			if hwnd == w.content {
+				w.editAt.Store(0)
+				w.edit = 0
+				if w.editFont != 0 {
+					procDeleteObject.Call(w.editFont)
+					w.editFont = 0
+				}
+				if w.bgBrush != 0 {
+					procDeleteObject.Call(w.bgBrush)
+					w.bgBrush = 0
+				}
+			}
+			if hwnd == w.chrome {
+				w.chromeAt.Store(0)
+				procPostQuitMessage.Call(0)
+			}
 		}
 		return 0
 	}
@@ -803,60 +1119,8 @@ func (w *overlayWindow) paint(hwnd windows.Handle) {
 }
 
 func (w *overlayWindow) paintContent(hdc uintptr, cw, ch int32) {
+	// Текст рисует дочерний EDIT (выделение/Ctrl+C); здесь только фон.
 	fillRect(hdc, winRect{0, 0, cw, ch}, colBg)
-
-	fontPx := w.fontPx(w.o.FontSize())
-	hfont := createFont(fontPx, "Consolas")
-	if hfont == 0 {
-		return
-	}
-	defer procDeleteObject.Call(hfont)
-
-	lineH := -fontPx
-	if lineH <= 0 {
-		lineH = 18
-	}
-	statusH := lineH + 6
-	pad := int32(10)
-
-	vd := w.o.View()
-
-	// Статусная строка сверху.
-	drawText(hdc, vd.Status,
-		winRect{pad, pad, cw - pad, pad + statusH},
-		dtSingleLine|dtVCenter|dtEndEllipsis|dtNoprefix, colAccent, hfont)
-
-	// Тело ответов с прокруткой и прилипанием к низу.
-	textW := cw - 2*pad
-	if textW < 10 {
-		textW = 10
-	}
-	total := measureText(hdc, vd.Body, textW, hfont)
-	viewTop := pad + statusH + 4
-	viewH := ch - viewTop - pad
-	if viewH < 0 {
-		viewH = 0
-	}
-	maxScroll := total - viewH
-	if maxScroll < 0 {
-		maxScroll = 0
-	}
-	scroll := int32(vd.Scroll)
-	if scroll < 0 {
-		scroll = 0
-	}
-	if scroll > maxScroll {
-		scroll = maxScroll
-	}
-	top := viewTop - maxScroll + scroll
-
-	saved, _, _ := procSaveDC.Call(hdc)
-	procIntersectClipRect.Call(hdc,
-		uintptr(pad), uintptr(viewTop), uintptr(cw-pad), uintptr(ch-pad))
-	drawText(hdc, vd.Body,
-		winRect{pad, top, cw - pad, top + total + pad*2},
-		dtWordBreak|dtNoprefix, colText, hfont)
-	procRestoreDC.Call(hdc, saved)
 }
 
 func (w *overlayWindow) paintChrome(hdc uintptr, cw, ch int32) {
@@ -870,62 +1134,128 @@ func (w *overlayWindow) paintChrome(hdc uintptr, cw, ch int32) {
 	}
 	defer procDeleteObject.Call(uiFont)
 
+	tabFont := createFont(w.fontPx(12), "Segoe UI")
+	if tabFont != 0 {
+		defer procDeleteObject.Call(tabFont)
+	} else {
+		tabFont = uiFont
+	}
+
 	vd := w.o.View()
 	w.layoutButtons(cw)
 
 	// Индикаторы работы приложения (как на телефоне): mic, loopback,
 	// буфер скриншотов со счётчиком, активность ИИ.
 	iconFont := createFont(w.fontPx(15), "Segoe UI Emoji")
-	symFont := createFont(w.fontPx(15), "Segoe UI Symbol")
 	if iconFont != 0 {
 		defer procDeleteObject.Call(iconFont)
 	}
-	if symFont != 0 {
-		defer procDeleteObject.Call(symFont)
-	}
 
-	ix := w.buttons[2].Right + 12
-	const iw = int32(24)
-	iconRect := winRect{ix, w.border, ix + iw, w.border + w.barH}
-	drawIcon := func(glyph string, color uint32, f uintptr) {
-		if f == 0 || glyph == "" {
-			return
+	// Кликабельные вкладки каналов: активная подсвечена, а канал, по которому
+	// сейчас идёт ответ ИИ, обведён золотой рамкой.
+	tabLabels := [4]string{"mic", "loop", "src", "txt"}
+	for i, tr := range w.tabs {
+		bg := colButton
+		fg := colAccent
+		if tabLabels[i] == vd.Origin {
+			bg = colTabSel
+			fg = colText
 		}
-		drawText(hdc, glyph, iconRect,
-			dtCenter|dtVCenter|dtSingleLine|dtNoprefix, color, f)
-		iconRect.Left += iw
-		iconRect.Right += iw
+		fillRect(hdc, tr, bg)
+		trText := tr
+		trText.Left += 3
+		trText.Right -= 3
+		drawText(hdc, tabLabels[i], trText,
+			dtCenter|dtVCenter|dtSingleLine|dtNoprefix, fg, tabFont)
+		if i < len(originOrder) && vd.Active[originOrder[i]] {
+			fillRect(hdc, winRect{tr.Left, tr.Top, tr.Right, tr.Top + 2}, colSparkle)
+			fillRect(hdc, winRect{tr.Left, tr.Bottom - 2, tr.Right, tr.Bottom}, colSparkle)
+			fillRect(hdc, winRect{tr.Left, tr.Top, tr.Left + 2, tr.Bottom}, colSparkle)
+			fillRect(hdc, winRect{tr.Right - 2, tr.Top, tr.Right, tr.Bottom}, colSparkle)
+		}
 	}
 
+	// Служебная информация справа от вкладок.
+	maxX := w.buttons[0].Left - 10
+	x := w.tabs[3].Right + 12
+	y0 := w.border
+	y1 := w.border + w.barH
+
+	draw := func(text string, f uintptr, color uint32, width int32, center bool) bool {
+		if f == 0 || text == "" || width <= 0 || x+width > maxX {
+			return false
+		}
+		r := winRect{x, y0, x + width, y1}
+		flags := uint32(dtLeft | dtVCenter | dtSingleLine | dtNoprefix)
+		if center {
+			flags = dtCenter | dtVCenter | dtSingleLine | dtNoprefix
+		}
+		drawText(hdc, text, r, flags, color, f)
+		x += width
+		return true
+	}
+	text := func(s string, color uint32) {
+		draw(s, uiFont, color, measureTextW(hdc, s, uiFont)+4, false)
+	}
+	icon := func(glyph string, color uint32) {
+		if draw(glyph, iconFont, color, 22, true) {
+			x += 2
+		}
+	}
+	gap := func(px int32) { x += px }
+
+	// Микрофон: красный при записи, серый когда выключен.
+	micColor := colOff
 	if vd.Mic {
-		drawIcon("\U0001F3A4", colMic, iconFont) // 🎤
+		micColor = colMic
 	}
-	if vd.Loopback {
-		drawIcon("\U0001F442", colLoop, iconFont) // 👂
-	}
-	if vd.Buffer > 0 {
-		drawIcon("\U0001F5BC", colBuffer, iconFont) // 🖼
-		txtRect := winRect{iconRect.Left, w.border, iconRect.Left + 20, w.border + w.barH}
-		drawText(hdc, fmt.Sprintf("%d", vd.Buffer), txtRect,
-			dtLeft|dtVCenter|dtSingleLine|dtNoprefix, colBuffer, uiFont)
-		iconRect.Left += 20
-		iconRect.Right += 20
-	}
-	if vd.AIActive {
-		drawIcon("\u2728", colSparkle, symFont) // ✨
-	}
+	icon("\U0001F3A4", micColor) // 🎤
+	gap(12)
 
-	// Кнопки: −/+ (слева), CT и красный крестик (справа).
-	labels := [4]string{"CT off", "−", "+", "×"}
-	if w.o.ClickThrough() {
-		labels[0] = "CT on"
+	// Loopback (входящий звук): цвет иконки показывает состояние.
+	loopColor := colOff
+	if vd.Loopback {
+		loopColor = colLoop
 	}
+	icon("\U0001F442", loopColor) // 👂
+	gap(12)
+
+	// Буфер скриншотов: значок + счётчик (всегда, включая 0).
+	icon("\U0001F5BC", colBuffer) // 🖼
+	text(fmt.Sprintf("%d", vd.Buffer), colBuffer)
+	gap(10)
+
+	// Текущий контекст (канал показан вкладками выше).
+	ctx := vd.Context
+	if ctx == "" {
+		ctx = "-"
+	}
+	text(fmt.Sprintf("ctx: %s", ctx), colAccent)
+
+	// Кнопки: −/+ (слева), click-through (иконка мыши) и красный крестик.
+	labels := [4]string{"", "−", "+", "×"}
 	for i, br := range w.buttons {
 		bg := colButton
 		if i == 3 {
 			bg = colClose
 		}
 		fillRect(hdc, br, bg)
+
+		if i == 0 {
+			// Иконка мыши: цвет показывает режим click-through.
+			color := colOff
+			if w.o.ClickThrough() {
+				color = colLoop
+			}
+			f := iconFont
+			if f == 0 {
+				f = uiFont
+			}
+			drawText(hdc, "\U0001F5B1", br,
+				dtCenter|dtVCenter|dtSingleLine|dtNoprefix, color, f)
+			continue
+		}
+
 		drawText(hdc, labels[i], br,
 			dtCenter|dtVCenter|dtSingleLine|dtNoprefix, colText, uiFont)
 	}
@@ -973,6 +1303,23 @@ func measureText(hdc uintptr, text string, width int32, hfont uintptr) int32 {
 		uintptr(unsafe.Pointer(&r)),
 		uintptr(dtCalcRect|dtWordBreak|dtNoprefix))
 	return r.Bottom - r.Top
+}
+
+func measureTextW(hdc uintptr, text string, hfont uintptr) int32 {
+	if text == "" || hfont == 0 {
+		return 0
+	}
+	procSelectObject.Call(hdc, hfont)
+	r := winRect{}
+	u := utf16.Encode([]rune(text))
+	if len(u) == 0 {
+		return 0
+	}
+	procDrawTextW.Call(hdc,
+		uintptr(unsafe.Pointer(&u[0])), uintptr(len(u)),
+		uintptr(unsafe.Pointer(&r)),
+		uintptr(dtCalcRect|dtSingleLine|dtNoprefix))
+	return r.Right - r.Left
 }
 
 func createFont(px int32, face string) uintptr {

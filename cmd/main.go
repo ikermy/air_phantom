@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"os"
 	"os/signal"
 	"strconv"
 	"syscall"
 
 	"air_phantom/internal/app"
+	"air_phantom/internal/cloud"
 	"air_phantom/internal/console"
 	"air_phantom/internal/domain"
 	"air_phantom/internal/env"
@@ -18,6 +20,9 @@ import (
 	"github.com/ikermy/air-logger/v2/pkg/logger"
 )
 
+// version задаётся через -ldflags "-X main.version=...".
+var version = "dev"
+
 func main() {
 	// В обычном режиме (windowsgui) консоли нет — создаём её, чтобы показать QR.
 	console.EnsureVisible()
@@ -26,7 +31,16 @@ func main() {
 	envFile := flag.String("env", ".env", "путь к файлу с секретами (.env)")
 	testMode := flag.Bool("test", false, "тестовый режим: ответы в консоль, без телефона")
 	diag := flag.Bool("diag", false, "диагностика модели/ключа без запуска захвата")
+	enrollCode := flag.String("enroll", "", "код привязки из air_front (cloud)")
+	outputMode := flag.String("mode", "", "режим вывода: overlay|web|both")
+	showVersion := flag.Bool("version", false, "показать версию и выйти")
+	cleanup := flag.Bool("cleanup", false, "удалить локальные данные и отозвать устройство")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Println("air_phantom", version)
+		return
+	}
 
 	// Загружаем секреты из .env до инициализации (comdb/crypto тоже читают окружение).
 	envFiles := []string{*envFile, ".env.local"}
@@ -50,6 +64,11 @@ func main() {
 	path := *configPath
 	if path == "" {
 		path = domain.FindConfig()
+		if _, err := os.Stat(path); err != nil {
+			if p, copyErr := domain.EnsureUserConfig(); copyErr == nil && p != "" {
+				path = p
+			}
+		}
 	}
 	cfg, err := domain.Load(path)
 	if err != nil {
@@ -64,10 +83,26 @@ func main() {
 	if *testMode {
 		cfg.TestMode = true
 	}
+	if *outputMode != "" {
+		cfg.Output = *outputMode
+		cfg.ApplyOutput()
+	}
 	cfg.EnsureToken()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+
+	if *cleanup {
+		cleanupLocal(ctx, cfg)
+		return
+	}
+
+	if cfg.CloudMode() {
+		if err := initCloud(ctx, cfg, *enrollCode); err != nil {
+			logger.Fatal("Cloud enrollment: %v", err)
+		}
+	}
+	app.AgentVersion = version
 
 	a := app.New(ctx, cfg)
 	if *diag {
@@ -80,8 +115,98 @@ func main() {
 	logger.Infoln("Приложение air_phantom завершено")
 }
 
+// cleanupLocal отзывает устройство (best effort) и удаляет локальные данные.
+func cleanupLocal(ctx context.Context, cfg *domain.Config) {
+	if cfg.CloudMode() {
+		if sess, err := cloud.NewStore("").Load(); err == nil && sess != nil && sess.Token != "" {
+			api := sess.APIURL
+			if api == "" {
+				api = cfg.APIURL
+			}
+			if api != "" {
+				if err := cloud.New(api, sess.Token).Forget(ctx); err != nil {
+					logger.Warn("Cleanup: не удалось отозвать устройство: %v", err)
+				}
+			}
+		}
+	}
+	dir := cloud.DefaultDataDir()
+	if err := os.RemoveAll(dir); err != nil {
+		logger.Error("Cleanup: не удалось удалить %s: %v", dir, err)
+		return
+	}
+	fmt.Println("Данные air_phantom удалены:", dir)
+}
+
+// initCloud выполняет enrollment (если задан код) или загружает сохранённую сессию.
+func initCloud(ctx context.Context, cfg *domain.Config, code string) error {
+	store := cloud.NewStore("")
+	if code != "" {
+		cl := cloud.New(cfg.APIURL, "")
+		resp, err := cl.Enroll(ctx, code, cloud.DeviceInfo(version, cfg.ProtocolVersion))
+		if err != nil {
+			return err
+		}
+		sess := &cloud.Session{
+			DeviceID:     resp.DeviceID,
+			Token:        resp.Token,
+			APIURL:       cfg.APIURL,
+			GRPCEndpoint: cfg.GRPCEndpoint,
+		}
+		if sess.APIURL == "" {
+			sess.APIURL = resp.Endpoints.API
+		}
+		if sess.GRPCEndpoint == "" {
+			sess.GRPCEndpoint = resp.Endpoints.GRPC
+		}
+		if err := store.Save(sess); err != nil {
+			return err
+		}
+		cfg.DeviceID = sess.DeviceID
+		cfg.DeviceToken = sess.Token
+		if cfg.APIURL == "" {
+			cfg.APIURL = sess.APIURL
+		}
+		if cfg.GRPCEndpoint == "" {
+			cfg.GRPCEndpoint = sess.GRPCEndpoint
+		}
+		logger.Info("Устройство привязано: %s", resp.DeviceID)
+		return nil
+	}
+
+	sess, err := store.Load()
+	if err != nil {
+		return err
+	}
+	if sess == nil {
+		return fmt.Errorf("устройство не привязано — запустите с --enroll <код>")
+	}
+	cfg.DeviceID = sess.DeviceID
+	cfg.DeviceToken = sess.Token
+	if cfg.APIURL == "" {
+		cfg.APIURL = sess.APIURL
+	}
+	if cfg.GRPCEndpoint == "" {
+		cfg.GRPCEndpoint = sess.GRPCEndpoint
+	}
+	return nil
+}
+
 // applyEnv применяет переменные окружения к конфигурации.
 func applyEnv(cfg *domain.Config) {
+	if v := env.Get("PHANTOM_MODE"); v != "" {
+		cfg.Mode = v
+	}
+	if v := env.Get("PHANTOM_API_URL"); v != "" {
+		cfg.APIURL = v
+	}
+	if v := env.Get("PHANTOM_GRPC_ENDPOINT"); v != "" {
+		cfg.GRPCEndpoint = v
+	}
+	if v := env.Get("PHANTOM_OUTPUT"); v != "" {
+		cfg.Output = v
+		cfg.ApplyOutput()
+	}
 	if v := env.Get("PHANTOM_TEST_MODE"); v == "1" || v == "true" {
 		cfg.TestMode = true
 	}

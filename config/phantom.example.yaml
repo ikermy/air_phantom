@@ -7,6 +7,14 @@ test_mode: false
 # userID платформы (для получения модели/ключей пользователя).
 uid: 1
 
+# Облачный режим (production): БД/Router не используются, модель и STT идут
+# через gateway. Включите mode: "cloud" и заполните api_url/grpc_endpoint,
+# затем привяжите устройство: air_phantom.exe --enroll ABCD-1234
+# mode: "cloud"
+# api_url: "https://api.example.com"
+# grpc_endpoint: "api.example.com:443"
+# output: "both"            # overlay | web | both
+
 # Язык STT (подсказка провайдеру), пусто — авто.
 language: "ru"
 
@@ -53,6 +61,7 @@ overlay:
   height: 420
   min_width: 320
   min_height: 160
+  # Размер шрифта ответов (pt). Ctrl+клик по кнопкам −/+ меняет его на лету.
   font_size: 18
   # Прозрачность окна: 40..255 (255 — непрозрачно).
   opacity: 235
@@ -93,7 +102,8 @@ hotkeys:
   reset_context: "ctrl+alt+r"
   send_selection: "ctrl+alt+q"
 
-# Быстрые контексты для кнопок в PWA: на лету меняют системный промпт.
+# Быстрые контексты: на лету меняют системный промпт.
+# С ПК переключаются по ctrl+shift+1..9 (по порядку этого списка).
 contexts:
   - name: "Общий"
     prompt: "Ты ассистент, помогающий на техническом собеседовании. Отвечай кратко и по делу."

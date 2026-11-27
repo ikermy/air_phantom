@@ -2,168 +2,718 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>air_phantom</title>
 <style>
-  :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-         background: #0e1116; color: #e6edf3; font-size: 18px; }
-  header { position: sticky; top: 0; background: #161b22; padding: 10px 14px;
-           border-bottom: 1px solid #30363d; display: flex; gap: 8px; align-items: center; }
-  #status { font-size: 13px; opacity: .8; }
-  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:#444; margin-right:4px; }
-  .dot.on { background:#2ea043; }
-  #log { padding: 12px 14px 160px; }
-  .stt { opacity:.75; font-style: italic; }
-  .ai { background:#182030; border:1px solid #2b3a55; border-radius:12px; padding:10px 12px; margin:8px 0; white-space: pre-wrap; }
-  .err { color:#ff7b72; }
-  .info { color:#8b949e; font-size:14px; }
-  .shotrow { display:flex; gap:6px; overflow-x:auto; padding:6px 14px; }
-  .shotrow img { height:64px; border:1px solid #30363d; border-radius:6px; }
-  footer { position: fixed; bottom:0; left:0; right:0; background:#161b22; border-top:1px solid #30363d; padding:8px; }
-  .row { display:flex; gap:6px; margin-bottom:6px; flex-wrap: wrap; }
-  button { flex:1; min-width: 78px; padding:10px; border-radius:10px; border:1px solid #30363d;
-           background:#21262d; color:#e6edf3; font-size:15px; }
-  button:active { background:#30363d; }
-  button.ctx.active { background:#1f6feb; border-color:#1f6feb; }
-  input { flex:1; padding:10px; border-radius:10px; border:1px solid #30363d; background:#0d1117; color:#e6edf3; font-size:16px; }
+  :root {
+    color-scheme: dark;
+    --bg: #000;
+    --surface: #0a0a0a;
+    --surface2: #1a1a1a;
+    --primary: #b0bec5;
+    --text: #fff;
+    --muted: #8b949e;
+    --error: #e53935;
+    --border: #30363d;
+    --font: 18px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 15px; overscroll-behavior: none;
+  }
+  #app {
+    display: flex; flex-direction: column; height: 100dvh; min-height: 100dvh;
+    padding: calc(8px + env(safe-area-inset-top)) 12px calc(8px + env(safe-area-inset-bottom));
+    gap: 8px;
+  }
+  .hidden { display: none !important; }
+  .muted { color: var(--muted); }
+  .spacer { flex: 1; }
+
+  /* ── подключение ─────────────────────────────────────────────────── */
+  #connect {
+    flex: 1; width: 100%; max-width: 460px; margin: 0 auto;
+    display: flex; flex-direction: column; justify-content: center; gap: 12px;
+  }
+  #connect h1 { margin: 0 0 4px; font-size: 22px; font-weight: 600; text-align: center; }
+  #connect label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+  #connect input[type=text], #connect input[type=password] {
+    width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--border);
+    background: #0d1117; color: var(--text); font-size: 16px;
+  }
+  #connect .check { flex-direction: row; align-items: center; gap: 8px; color: var(--text); font-size: 14px; }
+  #connect .check input { width: 18px; height: 18px; }
+  #connect .connect-btn {
+    padding: 12px; border-radius: 10px; border: 1px solid var(--primary);
+    background: var(--primary); color: #000; font-weight: 600; font-size: 16px;
+  }
+  #connectErr { min-height: 1.2em; color: var(--error); font-size: 13px; }
+
+  /* ── основной экран (как air_phantom-app) ────────────────────────── */
+  #main { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 8px; }
+  #answers {
+    flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 16px;
+    padding: 2px 0 6px; scrollbar-width: thin;
+  }
+  #answers::-webkit-scrollbar { width: 6px; }
+  #answers::-webkit-scrollbar-thumb { background: #2b3138; border-radius: 3px; }
+  .answer {
+    font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+    font-size: var(--font); line-height: 1.38; white-space: pre-wrap; word-break: break-word;
+  }
+
+  #transcript {
+    max-height: 84px; overflow: hidden; border-radius: 8px; background: rgba(0, 0, 0, .8);
+    padding: 4px 6px; display: flex; flex-direction: column; justify-content: flex-end; gap: 1px;
+    font-size: 12px; color: var(--primary); line-height: 1.25;
+  }
+  #transcript:empty { display: none; }
+
+  #tabs { display: flex; gap: 6px; }
+  .tab {
+    flex: 1; padding: 9px 4px; border-radius: 8px; border: 1px solid #6b6b6b;
+    background: transparent; color: var(--text); font-size: 14px; font-family: inherit;
+  }
+  .tab.sel { background: #4a4453; border-color: #4a4453; color: var(--text); font-weight: 600; }
+  .tab .star { font-size: 11px; }
+
+  #flash { min-height: 0; color: var(--primary); font-size: 14px; }
+  #flash:empty { display: none; }
+
+  #statusbar {
+    display: flex; align-items: center; gap: 7px; min-height: 30px;
+    font-size: 13px; color: var(--muted); padding-top: 2px;
+  }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #555; flex: 0 0 auto; }
+  .dot.on { background: var(--primary); }
+  .dot.off { background: var(--error); }
+  .spark { opacity: 0; font-size: 16px; line-height: 1; }
+  .spark.flash { animation: spark 5.2s ease-out; }
+  @keyframes spark { 0% { opacity: 1; } 77% { opacity: 1; } 100% { opacity: 0; } }
+  .badge { display: flex; align-items: center; gap: 3px; flex: 0 0 auto; }
+  .badge svg { width: 18px; height: 18px; display: block; }
+  .badge.mic { color: var(--error); }
+  .badge.hear { color: var(--primary); }
+  .icon-btn, .text-btn {
+    background: transparent; border: none; color: var(--text); font-family: inherit;
+    padding: 6px 8px; border-radius: 8px; font-size: 13px;
+  }
+  .icon-btn { color: var(--text); }
+  .icon-btn:active, .text-btn:active { background: var(--surface2); }
+
+  /* ── модальные окна ──────────────────────────────────────────────── */
+  .modal {
+    position: fixed; inset: 0; z-index: 20; background: rgba(0, 0, 0, .65);
+    display: flex; align-items: center; justify-content: center; padding: 24px;
+  }
+  .modal-card {
+    width: 100%; max-width: 360px; background: var(--surface2); border: 1px solid var(--border);
+    border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .modal-card h2 { margin: 0; font-size: 18px; font-weight: 600; }
+  .modal-card p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.4; }
+  .modal-card input {
+    width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
+    background: #0d1117; color: var(--text); font-size: 16px;
+  }
+  .modal-card .row { display: flex; gap: 8px; }
+  .modal-card .row button, .modal-card .save {
+    flex: 1; padding: 10px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--text); font-family: inherit; font-size: 14px;
+  }
+  .modal-card .save { background: var(--primary); border-color: var(--primary); color: #000; font-weight: 600; }
+
+  #toast {
+    position: fixed; left: 12px; right: 12px; bottom: calc(84px + env(safe-area-inset-bottom));
+    z-index: 15; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
+    background: rgba(26, 26, 26, .96); color: var(--text); font-size: 13px;
+    opacity: 0; transform: translateY(6px); transition: opacity .18s, transform .18s; pointer-events: none;
+  }
+  #toast.show { opacity: 1; transform: translateY(0); }
 </style>
 </head>
 <body>
-<header>
-  <span><span id="mic" class="dot"></span>mic</span>
-  <span><span id="loop" class="dot"></span>sys</span>
-  <span id="status">подключение…</span>
-</header>
+<div id="app">
+  <!-- Подключение -->
+  <section id="connect">
+    <h1>air_phantom</h1>
+    <label>host:port
+      <input id="host" type="text" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="192.168.1.10:8090">
+    </label>
+    <label>token
+      <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="токен из QR">
+    </label>
+    <label class="check"><input id="secure" type="checkbox" checked> wss (TLS)</label>
+    <button id="connectBtn" class="connect-btn">Подключить</button>
+    <div id="connectErr"></div>
+  </section>
 
-<div id="log"></div>
-<div id="shots" class="shotrow"></div>
+  <!-- Основной экран -->
+  <section id="main" class="hidden">
+    <div id="answers"></div>
+    <div id="transcript"></div>
+    <div id="tabs"></div>
+    <div id="flash"></div>
+    <div id="statusbar">
+      <span id="connDot" class="dot" title="соединение"></span>
+      <span id="aiSpark" class="spark" title="новый ответ ИИ">✨</span>
+      <span id="hearBadge" class="badge hear hidden" title="входящий звук">
+        <svg viewBox="0 0 24 24"><path fill="currentColor" d="M17 20c-.29 0-.56-.06-.76-.15-.71-.37-1.21-.88-1.71-2.38-.51-1.56-1.47-2.29-2.39-3-.79-.61-1.61-1.24-2.32-2.53C9.29 10.98 9 9.93 9 9c0-2.8 2.2-5 5-5s5 2.2 5 5h2c0-3.93-3.07-7-7-7S7 5.07 7 9c0 1.26.38 2.65 1.07 3.9.91 1.65 1.98 2.48 2.85 3.15.81.62 1.39 1.07 1.71 2.05.6 1.82 1.37 2.84 2.73 3.55.51.23 1.07.35 1.64.35 2.21 0 4-1.79 4-4h-2c0 1.1-.9 2-2 2z"/></svg>
+      </span>
+      <span id="micBadge" class="badge mic hidden" title="запись микрофона">
+        <svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>
+        <span>запись</span>
+      </span>
+      <span id="imgBadge" class="badge hidden" title="буфер скриншотов">
+        <svg viewBox="0 0 24 24"><path fill="currentColor" d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z"/></svg>
+        <span id="bufCount">0</span>
+      </span>
+      <span id="srcCtx" class="muted"></span>
+      <span class="spacer"></span>
+      <button id="fontBtn" class="text-btn" title="размер шрифта">A <span id="fontVal">18</span></button>
+      <button id="closeBtn" class="icon-btn" title="Закрыть приложение">
+        <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M18.3 5.71 12 12l6.3 6.29-1.41 1.42L10.59 13.41 4.29 19.71 2.88 18.3 9.17 12 2.88 5.71 4.29 4.29l6.3 6.3 6.3-6.3z"/></svg>
+      </button>
+    </div>
+  </section>
+</div>
 
-<footer>
-  <div class="row" id="contexts"></div>
-  <div class="row">
-    <button onclick="cmd('screenshot')">📷 Кадр</button>
-    <button onclick="cmd('send_screenshots')">➤ Отправить</button>
-    <button onclick="cmd('clear')">🗑 Очистить</button>
-    <button onclick="cmd('toggle_mic')">🎙 Mic</button>
-    <button onclick="cmd('toggle_loopback')">🔊 Sys</button>
+<!-- Подтверждение закрытия -->
+<div id="exitDlg" class="modal hidden">
+  <div class="modal-card">
+    <h2>Закрыть приложение?</h2>
+    <p>Соединение с air_phantom будет разорвано, сервер завершит работу.</p>
+    <div class="row">
+      <button id="exitCancel">Отмена</button>
+      <button id="exitOk" class="save">Выйти</button>
+    </div>
   </div>
-  <div class="row">
-    <input id="text" placeholder="Вопрос текстом…" onkeydown="if(event.key==='Enter')ask()">
-    <button onclick="ask()">Спросить</button>
+</div>
+
+<!-- Размер шрифта -->
+<div id="fontDlg" class="modal hidden">
+  <div class="modal-card">
+    <h2>Размер шрифта ответов</h2>
+    <input id="fontInput" type="text" inputmode="numeric" placeholder="18">
+    <div class="row">
+      <button id="fontMinus">−</button>
+      <button id="fontPlus">+</button>
+    </div>
+    <div class="row">
+      <button id="fontCancel">Отмена</button>
+      <button id="fontSave" class="save">Сохранить</button>
+    </div>
   </div>
-</footer>
+</div>
+
+<div id="toast"></div>
 
 <script>
-const token = new URLSearchParams(location.search).get('token') || '';
-let ws, current = null;
+(() => {
+  "use strict";
 
-function log(html, cls) {
-  const d = document.createElement('div');
-  if (cls) d.className = cls;
-  d.innerHTML = html;
-  document.getElementById('log').appendChild(d);
-  window.scrollTo(0, document.body.scrollHeight);
-}
+  const ORIGINS = [
+    ["mic", "mic"],
+    ["loopback", "lop"],
+    ["screenshot", "src"],
+    ["text", "txt"],
+  ];
+  const MIN_FONT = 10, MAX_FONT = 48, DEFAULT_FONT = 18;
+  const FONT_KEY = "air_phantom_font_size";
+  const HOLD_MS = 3500, FADE_MS = 1500, FLASH_MS = 2500;
 
-function ensureAnswer() {
-  if (!current) {
-    current = document.createElement('div');
-    current.className = 'ai';
-    document.getElementById('log').appendChild(current);
+  const $ = (id) => document.getElementById(id);
+  const answersEl = $("answers");
+  const transcriptEl = $("transcript");
+  const tabsEl = $("tabs");
+  const flashEl = $("flash");
+
+  const S = {
+    ws: null,
+    connected: false,
+    everConnected: false,
+    manualStop: false,
+    reconnectTimer: null,
+    host: location.host,
+    token: "",
+    secure: location.protocol === "https:",
+    answers: {},
+    selected: "mic",
+    pending: new Set(),
+    unseen: new Set(),
+    mic: false,
+    loopback: false,
+    buffer: 0,
+    srcContext: 0,
+    interim: "",
+    finals: [],
+    fontSize: loadFont(),
+    answerIndex: 0,
+    aiTick: 0,
+    lastAiTick: 0,
+    lastTabAt: 0,
+    lastTabDir: 0,
+    wakeLock: null,
+  };
+
+  function loadFont() {
+    const v = parseInt(localStorage.getItem(FONT_KEY) || "", 10);
+    return clampFont(Number.isFinite(v) ? v : DEFAULT_FONT);
   }
-  return current;
-}
+  function clampFont(v) { return Math.min(MAX_FONT, Math.max(MIN_FONT, v | 0)); }
 
-function cmd(command, extra) {
-  send(Object.assign({command}, extra || {}));
-}
-function ask() {
-  const t = document.getElementById('text').value.trim();
-  if (!t) return;
-  send({command:'ask', text:t});
-  document.getElementById('text').value = '';
-}
-function send(obj) { if (ws && ws.readyState===1) ws.send(JSON.stringify(obj)); }
+  function showToast(text) {
+    const el = $("toast");
+    el.textContent = text;
+    el.classList.add("show");
+    clearTimeout(showToast.t);
+    showToast.t = setTimeout(() => el.classList.remove("show"), 3200);
+  }
+  function showFlash(text) {
+    flashEl.textContent = text || "";
+    clearTimeout(showFlash.t);
+    if (text) showFlash.t = setTimeout(() => { flashEl.textContent = ""; }, FLASH_MS);
+  }
 
-function renderShots(list) {
-  const box = document.getElementById('shots');
-  box.innerHTML = '';
-  (list||[]).forEach(s => {
-    const img = document.createElement('img');
-    img.src = '/media/' + s.id + '?token=' + encodeURIComponent(token);
-    box.appendChild(img);
-  });
-}
+  function setConnectError(text) { $("connectErr").textContent = text || ""; }
 
-function renderContexts(list) {
-  const box = document.getElementById('contexts');
-  box.innerHTML = '';
-  (list||[]).forEach(c => {
-    const b = document.createElement('button');
-    b.className = 'ctx' + (c.name === window.__ctx ? ' active' : '');
-    b.textContent = c.name;
-    b.onclick = () => { window.__ctx = c.name; cmd('set_context', {context:c.name}); renderContexts(list); };
-    box.appendChild(b);
-  });
-}
+  function showConnect(message) {
+    $("connect").classList.remove("hidden");
+    $("main").classList.add("hidden");
+    setConnectError(message || "");
+  }
+  function showMain() {
+    $("connect").classList.add("hidden");
+    $("main").classList.remove("hidden");
+  }
 
-function connect() {
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  ws = new WebSocket(`${proto}://${location.host}/phantom/ws?token=${encodeURIComponent(token)}`);
-  ws.onopen = () => { document.getElementById('status').textContent = 'на связи'; };
-  ws.onclose = () => { document.getElementById('status').textContent = 'нет связи, переподключение…'; setTimeout(connect, 1500); };
-  ws.onmessage = ev => {
-    const m = JSON.parse(ev.data);
+  function normalizeHost(h) {
+    return (h || "").trim()
+      .replace(/^wss?:\/\//i, "")
+      .replace(/^https?:\/\//i, "")
+      .replace(/\/.*$/, "");
+  }
+
+  // ── WebSocket ───────────────────────────────────────────────────────
+  function connect() {
+    if (S.reconnectTimer) { clearTimeout(S.reconnectTimer); S.reconnectTimer = null; }
+    S.manualStop = false;
+    if (!S.token) { showConnect("Введите token из QR/консоли"); return; }
+    if (!S.host) S.host = location.host;
+
+    if (S.ws) {
+      try { S.ws.onclose = null; S.ws.close(); } catch (_) {}
+      S.ws = null;
+    }
+
+    const proto = S.secure ? "wss" : "ws";
+    const url = `${proto}://${S.host}/phantom/ws?token=${encodeURIComponent(S.token)}`;
+    let ws;
+    try {
+      ws = new WebSocket(url);
+    } catch (e) {
+      showConnect("Не удалось создать WebSocket: " + e);
+      return;
+    }
+    S.ws = ws;
+
+    ws.onopen = () => {
+      S.connected = true;
+      S.everConnected = true;
+      showMain();
+      setConnectError("");
+      renderStatus();
+      requestWakeLock();
+    };
+    ws.onclose = () => {
+      S.connected = false;
+      renderStatus();
+      if (S.manualStop) return;
+      if (!S.everConnected) {
+        showConnect("Не удалось подключиться. Проверьте адрес/token.");
+        return;
+      }
+      showToast("Нет связи, переподключение…");
+      S.reconnectTimer = setTimeout(connect, 1500);
+    };
+    ws.onerror = () => {
+      if (!S.connected) setConnectError("Не удалось подключиться. Проверьте адрес/token.");
+    };
+    ws.onmessage = (ev) => {
+      let m;
+      try { m = JSON.parse(ev.data); } catch (_) { return; }
+      handleEvent(m);
+    };
+  }
+
+  function send(obj) {
+    if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(obj));
+  }
+  function cmd(command, extra) {
+    send(Object.assign({ command }, extra || {}));
+  }
+
+  // ── события сервера ─────────────────────────────────────────────────
+  function currentAnswer(origin) {
+    const list = S.answers[origin] || [];
+    return list.length ? list[list.length - 1] : "";
+  }
+  function resolveFocus(origin) {
+    if (!origin) return S.selected;
+    const cur = currentAnswer(S.selected);
+    const currentEmpty = !cur.trim() && !S.pending.has(S.selected);
+    return currentEmpty ? origin : S.selected;
+  }
+  function markUnseen(origin, selected, first) {
+    if (!first) return;
+    if (selected === origin) S.unseen.delete(origin);
+    else S.unseen.add(origin);
+  }
+
+  function handleEvent(m) {
     switch (m.type) {
-      case 'status':
-        document.getElementById('mic').className = 'dot' + (m.mic ? ' on' : '');
-        document.getElementById('loop').className = 'dot' + (m.loopback ? ' on' : '');
-        document.getElementById('status').textContent = `кадров: ${m.count||0}` + (m.context ? ` · ${m.context}` : '');
+      case "status":
+        S.mic = !!m.mic;
+        S.loopback = !!m.loopback;
+        S.buffer = m.count || 0;
+        renderStatus();
         break;
-      case 'stt':
-        log(`<span class="stt">${m.source==='mic'?'[я]':'[система]'} ${m.text}</span>`);
+
+      case "stt":
+        if (m.final) {
+          const text = (m.text || "").trim();
+          if (text) S.finals.push({ text, at: Date.now() });
+          if (S.finals.length > 30) S.finals = S.finals.slice(-30);
+          S.interim = "";
+        } else {
+          S.interim = m.text || "";
+        }
+        renderTranscript();
         break;
-      case 'answer_delta':
-        ensureAnswer().textContent += (m.text || '');
-        window.scrollTo(0, document.body.scrollHeight);
+
+      case "request_started": {
+        const origin = m.origin || "";
+        if (!origin) break;
+        const list = S.answers[origin] || [];
+        const sel = resolveFocus(origin);
+        const shown = sel === origin;
+        S.answers[origin] = list.concat("").slice(-20);
+        S.selected = sel;
+        S.pending.add(origin);
+        if (shown) S.unseen.delete(origin);
+        if (origin === "screenshot") S.srcContext = 0;
+        renderAll(shown);
         break;
-      case 'answer_done':
-        ensureAnswer().textContent = m.message || ensureAnswer().textContent;
-        current = null;
-        window.scrollTo(0, document.body.scrollHeight);
+      }
+
+      case "answer_delta": {
+        const origin = m.origin || "";
+        if (!origin) break;
+        const list = S.answers[origin] || [];
+        const wasBlank = list.length === 0 || !list[list.length - 1].trim();
+        const text = m.text || "";
+        if (list.length === 0) S.answers[origin] = [text];
+        else S.answers[origin] = list.slice(0, -1).concat(list[list.length - 1] + text);
+        const first = wasBlank && !!text.trim();
+        const sel = resolveFocus(origin);
+        S.selected = sel;
+        markUnseen(origin, sel, first);
+        if (first) S.aiTick++;
+        renderAll(sel === origin && first);
         break;
-      case 'screenshot_added':
-        cmd('__noop');
-        refreshShots(m);
+      }
+
+      case "answer_done": {
+        const origin = m.origin || "";
+        if (!origin) break;
+        const list = S.answers[origin] || [];
+        const msg = (m.message || "").trim();
+        const wasBlank = list.length === 0 || !list[list.length - 1].trim();
+        if (list.length === 0) {
+          if (msg) S.answers[origin] = [m.message];
+        } else if (!list[list.length - 1].trim()) {
+          S.answers[origin] = msg ? list.slice(0, -1).concat(m.message) : list.slice(0, -1);
+        }
+        const first = wasBlank && !!msg;
+        const sel = resolveFocus(origin);
+        S.selected = sel;
+        markUnseen(origin, sel, first);
+        S.pending.delete(origin);
+        if (first) S.aiTick++;
+        if (origin === "screenshot") S.srcContext = 0;
+        renderAll(sel === origin && first);
         break;
-      case 'screenshot_cleared':
-        renderShots([]);
+      }
+
+      case "scroll":
+        if (m.scroll) answersEl.scrollBy({ top: (m.scroll | 0) * 60, behavior: "smooth" });
         break;
-      case 'context_changed':
-        window.__ctx = m.context;
+
+      case "nav": {
+        const n = m.nav | 0;
+        const count = (S.answers[S.selected] || []).filter((x) => x.trim()).length;
+        S.answerIndex = Math.max(0, Math.min((count - 1) || 0, S.answerIndex + n));
+        renderAnswers(false, S.answerIndex);
         break;
-      case 'error':
-        log(`⚠️ ${m.message}`, 'err');
+      }
+
+      case "tab": {
+        const now = Date.now();
+        const dir = m.tab | 0;
+        if (dir === S.lastTabDir && now - S.lastTabAt < 80) break;
+        S.lastTabAt = now;
+        S.lastTabDir = dir;
+        const idx = Math.max(0, ORIGINS.findIndex((o) => o[0] === S.selected));
+        const next = ORIGINS[((idx + dir) % ORIGINS.length + ORIGINS.length) % ORIGINS.length][0];
+        S.selected = next;
+        S.answerIndex = 0;
+        S.unseen.delete(next);
+        renderAll(true);
         break;
-      case 'info':
-        if (m.contexts) renderContexts(m.contexts);
-        else log(m.message, 'info');
+      }
+
+      case "screenshot_added":
+        S.buffer = m.count || 0;
+        renderStatus();
+        break;
+
+      case "screenshot_cleared":
+        S.buffer = 0;
+        S.srcContext = 0;
+        renderStatus();
+        break;
+
+      case "screenshot_context":
+        S.srcContext = m.count || 0;
+        renderStatus();
+        break;
+
+      case "context_reset":
+        S.answers = {};
+        S.selected = "mic";
+        S.pending.clear();
+        S.unseen.clear();
+        S.srcContext = 0;
+        S.answerIndex = 0;
+        showFlash("Контекст сброшен");
+        renderAll(true);
+        break;
+
+      case "error":
+        if (m.origin) S.pending.delete(m.origin);
+        if (m.origin === "screenshot") S.srcContext = 0;
+        if (m.message) showToast("⚠️ " + m.message);
+        renderStatus();
+        break;
+
+      case "info":
+        if (m.message && m.message !== "contexts") showToast(m.message);
         break;
     }
-  };
-}
+  }
 
-// Простейшее обновление превью: по событию добавляем кадр.
-function refreshShots(m) {
-  if (!window.__shots) window.__shots = [];
-  if (m.screenshot) window.__shots.push(m.screenshot);
-  if ((m.count||0) < window.__shots.length) window.__shots = window.__shots.slice(-m.count);
-  renderShots(window.__shots);
-}
+  // ── рендер ──────────────────────────────────────────────────────────
+  function renderAll(scrollTop) {
+    renderAnswers(!!scrollTop);
+    renderTabs();
+    renderStatus();
+    renderTranscript();
+  }
 
-connect();
+  function renderAnswers(scrollTop, navIndex) {
+    const prev = answersEl.scrollTop;
+    answersEl.innerHTML = "";
+    const list = (S.answers[S.selected] || []).slice().reverse().filter((x) => x.trim());
+    if (!list.length) return;
+    answersEl.style.fontSize = S.fontSize + "px";
+    list.forEach((text) => {
+      const d = document.createElement("div");
+      d.className = "answer";
+      d.textContent = text;
+      answersEl.appendChild(d);
+    });
+    if (typeof navIndex === "number") {
+      const target = answersEl.children[Math.max(0, Math.min(list.length - 1, navIndex))];
+      if (target) target.scrollIntoView({ block: "start" });
+    } else {
+      answersEl.scrollTop = scrollTop ? 0 : prev;
+    }
+  }
+
+  function renderTabs() {
+    tabsEl.innerHTML = "";
+    ORIGINS.forEach(([origin, label]) => {
+      const b = document.createElement("button");
+      b.className = "tab" + (origin === S.selected ? " sel" : "");
+      b.textContent = label;
+      if (S.unseen.has(origin)) {
+        const star = document.createElement("span");
+        star.className = "star";
+        star.textContent = " ✨";
+        b.appendChild(star);
+      }
+      b.addEventListener("click", () => {
+        S.selected = origin;
+        S.answerIndex = 0;
+        S.unseen.delete(origin);
+        renderAll(true);
+      });
+      tabsEl.appendChild(b);
+    });
+  }
+
+  function renderStatus() {
+    $("connDot").className = "dot" + (S.connected ? " on" : S.everConnected ? " off" : "");
+    $("micBadge").classList.toggle("hidden", !S.mic);
+    $("hearBadge").classList.toggle("hidden", !S.loopback);
+    $("imgBadge").classList.toggle("hidden", S.buffer <= 0);
+    $("bufCount").textContent = String(S.buffer || 0);
+    $("srcCtx").textContent = S.srcContext > 0 ? `+${S.srcContext}` : "";
+    $("fontVal").textContent = String(S.fontSize);
+    if (S.aiTick !== S.lastAiTick) {
+      S.lastAiTick = S.aiTick;
+      const spark = $("aiSpark");
+      spark.classList.remove("flash");
+      void spark.offsetWidth;
+      spark.classList.add("flash");
+    }
+  }
+
+  function renderTranscript() {
+    const now = Date.now();
+    const lines = [];
+    S.finals.forEach((l) => {
+      const age = now - l.at;
+      let alpha = 1;
+      if (age > HOLD_MS) alpha = Math.max(0, 1 - (age - HOLD_MS) / FADE_MS);
+      if (alpha > 0.02) lines.push([l.text, alpha]);
+    });
+    if (S.interim.trim()) lines.push([S.interim, 1]);
+    const visible = lines.slice(-4);
+    transcriptEl.innerHTML = "";
+    visible.forEach(([text, alpha]) => {
+      const d = document.createElement("div");
+      d.textContent = text;
+      d.style.opacity = String(alpha);
+      transcriptEl.appendChild(d);
+    });
+  }
+
+  function applyFont() {
+    S.fontSize = clampFont(S.fontSize);
+    localStorage.setItem(FONT_KEY, String(S.fontSize));
+    document.documentElement.style.setProperty("--font", S.fontSize + "px");
+    answersEl.style.fontSize = S.fontSize + "px";
+    $("fontVal").textContent = String(S.fontSize);
+  }
+
+  // ── wake lock ───────────────────────────────────────────────────────
+  async function requestWakeLock() {
+    if (!("wakeLock" in navigator) || !S.connected) return;
+    if (S.wakeLock && !S.wakeLock.released) return;
+    try {
+      S.wakeLock = await navigator.wakeLock.request("screen");
+      S.wakeLock.addEventListener("release", () => { S.wakeLock = null; });
+    } catch (_) {
+      // Браузер может отклонить без user gesture / в энергосбережении.
+    }
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") requestWakeLock();
+  });
+  document.addEventListener("click", () => {
+    if (S.connected) requestWakeLock();
+  }, true);
+  window.addEventListener("pagehide", () => {
+    try { if (S.wakeLock) S.wakeLock.release(); } catch (_) {}
+  });
+
+  // ── диалоги ─────────────────────────────────────────────────────────
+  function openFont() {
+    $("fontInput").value = String(S.fontSize);
+    $("fontDlg").classList.remove("hidden");
+  }
+  function closeFont() { $("fontDlg").classList.add("hidden"); }
+  function saveFont() {
+    const v = parseInt($("fontInput").value, 10);
+    S.fontSize = clampFont(Number.isFinite(v) ? v : S.fontSize);
+    applyFont();
+    closeFont();
+  }
+  function openExit() { $("exitDlg").classList.remove("hidden"); }
+  function closeExit() { $("exitDlg").classList.add("hidden"); }
+  function doExit() {
+    closeExit();
+    S.manualStop = true;
+    cmd("shutdown");
+    setTimeout(() => {
+      try { if (S.ws) S.ws.close(); } catch (_) {}
+      S.connected = false;
+      renderStatus();
+      showConnect("Сервер air_phantom завершил работу. Запустите его снова.");
+    }, 300);
+  }
+
+  // ── обработчики UI ──────────────────────────────────────────────────
+  $("connectBtn").addEventListener("click", () => {
+    S.host = normalizeHost($("host").value) || location.host;
+    S.token = $("token").value.trim();
+    S.secure = $("secure").checked;
+    showMain();
+    connect();
+  });
+
+  $("fontBtn").addEventListener("click", openFont);
+  $("fontCancel").addEventListener("click", closeFont);
+  $("fontSave").addEventListener("click", saveFont);
+  $("fontMinus").addEventListener("click", () => {
+    $("fontInput").value = String(clampFont((parseInt($("fontInput").value, 10) || S.fontSize) - 1));
+  });
+  $("fontPlus").addEventListener("click", () => {
+    $("fontInput").value = String(clampFont((parseInt($("fontInput").value, 10) || S.fontSize) + 1));
+  });
+
+  $("closeBtn").addEventListener("click", openExit);
+  $("exitCancel").addEventListener("click", closeExit);
+  $("exitOk").addEventListener("click", doExit);
+
+  window.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && e.shiftKey) {
+      if (e.key === "=" || e.key === "+") { S.fontSize++; applyFont(); e.preventDefault(); }
+      else if (e.key === "-" || e.key === "_") { S.fontSize--; applyFont(); e.preventDefault(); }
+    } else if (e.ctrlKey) {
+      if (e.key === "ArrowDown") { answersEl.scrollBy({ top: 220, behavior: "smooth" }); e.preventDefault(); }
+      else if (e.key === "ArrowUp") { answersEl.scrollBy({ top: -220, behavior: "smooth" }); e.preventDefault(); }
+      else if (e.key === "PageDown") { answersEl.scrollBy({ top: 700, behavior: "smooth" }); e.preventDefault(); }
+      else if (e.key === "PageUp") { answersEl.scrollBy({ top: -700, behavior: "smooth" }); e.preventDefault(); }
+    }
+  });
+
+  // ── старт ───────────────────────────────────────────────────────────
+  const params = new URLSearchParams(location.search);
+  S.token = params.get("token") || "";
+  S.host = location.host;
+  S.secure = location.protocol === "https:";
+  $("host").value = S.host;
+  $("token").value = S.token;
+  $("secure").checked = S.secure;
+  applyFont();
+  renderAll(true);
+
+  if (S.token) {
+    showMain();
+    connect();
+  } else {
+    showConnect("");
+  }
+
+  setInterval(renderTranscript, 120);
+})();
 </script>
 </body>
 </html>

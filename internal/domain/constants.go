@@ -15,6 +15,8 @@ const (
 	DefaultOverlayMinWidth  = 320
 	DefaultOverlayMinHeight = 160
 	DefaultOverlayFontSize  = 18
+	MinOverlayFontSize      = 8
+	MaxOverlayFontSize      = 48
 	DefaultOverlayOpacity   = 235
 	MinOverlayOpacity       = 40
 	MaxOverlayOpacity       = 255

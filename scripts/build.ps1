@@ -38,9 +38,10 @@ try {
     $gitCommit = (git rev-parse --short HEAD 2>$null)
     if (-not $gitCommit) { $gitCommit = "unknown" }
 
-    $ldflags = "-X github.com/ikermy/air-common/pkg/com.Version=$version " +
-               "-X github.com/ikermy/air-common/pkg/com.BuildTime=$buildTime " +
-               "-X github.com/ikermy/air-common/pkg/com.GitCommit=$gitCommit"
+    $ldflags = "-X main.version=$version " +
+               "-X github.com/ikermy/air-common/v2/pkg/com.Version=$version " +
+               "-X github.com/ikermy/air-common/v2/pkg/com.BuildTime=$buildTime " +
+               "-X github.com/ikermy/air-common/v2/pkg/com.GitCommit=$gitCommit"
 
     if (-not $Console) {
         # -H=windowsgui убирает консольное окно в обычном режиме.

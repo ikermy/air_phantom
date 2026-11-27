@@ -7,5 +7,7 @@ type stubWindow struct{}
 
 func newPlatformWindow(_ *Overlay) platformWindow { return stubWindow{} }
 
-func (stubWindow) Render() {}
-func (stubWindow) Close()  {}
+func (stubWindow) Render()          {}
+func (stubWindow) Close()           {}
+func (stubWindow) Scroll(delta int) {}
+func (stubWindow) Page(delta int)   {}
