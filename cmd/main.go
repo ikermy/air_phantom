@@ -33,6 +33,8 @@ func main() {
 	diag := flag.Bool("diag", false, "диагностика модели/ключа без запуска захвата")
 	enrollCode := flag.String("enroll", "", "код привязки из air_front (cloud)")
 	outputMode := flag.String("mode", "", "режим вывода: overlay|web|both")
+	apiURL := flag.String("api", "", "API URL orchestrator (cloud)")
+	grpcEndpoint := flag.String("grpc", "", "gRPC endpoint orchestrator (cloud)")
 	showVersion := flag.Bool("version", false, "показать версию и выйти")
 	cleanup := flag.Bool("cleanup", false, "удалить локальные данные и отозвать устройство")
 	flag.Parse()
@@ -80,11 +82,22 @@ func main() {
 		logger.Info("Конфигурация загружена: %s", cfg.Source)
 	}
 	applyEnv(cfg)
+	if *apiURL != "" {
+		cfg.APIURL = *apiURL
+	}
+	if *grpcEndpoint != "" {
+		cfg.GRPCEndpoint = *grpcEndpoint
+	}
 	if *testMode {
 		cfg.TestMode = true
 	}
 	if *outputMode != "" {
 		cfg.Output = *outputMode
+		cfg.ApplyOutput()
+	}
+	// --enroll всегда означает cloud-режим (production enrollment).
+	if *enrollCode != "" {
+		cfg.Mode = "cloud"
 		cfg.ApplyOutput()
 	}
 	cfg.EnsureToken()
