@@ -3,6 +3,7 @@ package cloud
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -11,7 +12,18 @@ import (
 
 	airv1 "github.com/ikermy/air-common/v2/gen/go/air/v1"
 	"github.com/ikermy/air-logger/v2/pkg/logger"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
+
+var errUnauthorized = errors.New("device unauthorized")
+
+func classifyRelayErr(err error) error {
+	if err != nil && status.Code(err) == codes.Unauthenticated {
+		return errUnauthorized
+	}
+	return err
+}
 
 type relayOut struct {
 	typ     string
@@ -77,6 +89,10 @@ func (s *RemoteSink) loop() {
 		if s.ctx.Err() != nil {
 			return
 		}
+		if errors.Is(err, errUnauthorized) {
+			logger.Warn("Cloud relay: устройство отозвано, остановка")
+			return
+		}
 		if err != nil {
 			logger.Warn("Cloud relay: %v (reconnect через %s)", err, backoff)
 		}
@@ -100,7 +116,7 @@ func (s *RemoteSink) session() error {
 
 	stream, err := s.grpc.Client.Relay(s.grpc.AuthContext(ctx))
 	if err != nil {
-		return fmt.Errorf("open relay: %w", err)
+		return classifyRelayErr(fmt.Errorf("open relay: %w", err))
 	}
 	if err := stream.Send(&airv1.RelayFrame{
 		Type: "hello",
@@ -110,7 +126,7 @@ func (s *RemoteSink) session() error {
 			ProtocolVersion: s.protoVer,
 		},
 	}); err != nil {
-		return fmt.Errorf("send hello: %w", err)
+		return classifyRelayErr(fmt.Errorf("send hello: %w", err))
 	}
 
 	errCh := make(chan error, 2)
@@ -123,7 +139,7 @@ func (s *RemoteSink) session() error {
 				return
 			case m := <-s.out:
 				if err := stream.Send(&airv1.RelayFrame{Type: m.typ, Payload: m.payload}); err != nil {
-					errCh <- fmt.Errorf("relay send: %w", err)
+					errCh <- classifyRelayErr(fmt.Errorf("relay send: %w", err))
 					return
 				}
 			}
@@ -135,7 +151,7 @@ func (s *RemoteSink) session() error {
 		for {
 			f, err := stream.Recv()
 			if err != nil {
-				errCh <- fmt.Errorf("relay recv: %w", err)
+				errCh <- classifyRelayErr(fmt.Errorf("relay recv: %w", err))
 				return
 			}
 			if !isCommandFrame(f) {
