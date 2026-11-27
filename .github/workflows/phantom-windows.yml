@@ -5,6 +5,9 @@ on:
     tags: ["phantom-v*"]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -18,46 +21,94 @@ jobs:
       - name: Test
         run: go test ./...
 
-      - name: Decode signing certificate
-        if: ${{ secrets.WIN_CERT_PFX_BASE64 != '' }}
+      - name: Resolve version
+        id: ver
         shell: pwsh
         run: |
-          [IO.File]::WriteAllBytes("$PWD\cert.pfx", [Convert]::FromBase64String("${{ secrets.WIN_CERT_PFX_BASE64 }}"))
+          $tag = "${{ github.ref_name }}"
+          $v = $tag -replace '^phantom-v', ''
+          if (-not $v -or $v -eq $tag) { $v = "0.0.0" }
+          "version=$v" >> $env:GITHUB_OUTPUT
 
-      - name: Build MSIX
+      - name: Decode signing certificate
+        id: cert
+        shell: pwsh
+        env:
+          PFX: ${{ secrets.WIN_CERT_PFX_BASE64 }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:PFX)) {
+            "has=0" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          [IO.File]::WriteAllBytes("$PWD\cert.pfx", [Convert]::FromBase64String($env:PFX))
+          "has=1" >> $env:GITHUB_OUTPUT
+
+      - name: Build portable exe
         shell: pwsh
         run: |
-          $version = "${{ github.ref_name }}" -replace '^phantom-v', ''
-          if (-not $version) { $version = "0.0.0" }
-          $args = @("-Version", $version)
-          if ("${{ secrets.WIN_CERT_PFX_BASE64 }}" -ne "") {
+          New-Item -ItemType Directory -Force dist | Out-Null
+          & pwsh -NoProfile -File scripts/build.ps1 `
+            -Version "${{ steps.ver.outputs.version }}" `
+            -Output "dist/air_phantom-windows-amd64.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item config/phantom.example.yaml dist/phantom.example.yaml -Force
+          Compress-Archive -Path dist/air_phantom-windows-amd64.exe,dist/phantom.example.yaml `
+            -DestinationPath dist/air_phantom-windows-amd64.zip -Force
+
+      - name: Build MSIX (optional)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $args = @("-Version", "${{ steps.ver.outputs.version }}", "-Output", "dist")
+          if ("${{ steps.cert.outputs.has }}" -eq "1") {
             $args += @("-Publisher", "${{ vars.WIN_CERT_PUBLISHER }}")
             $args += @("-CertPath", "$PWD\cert.pfx")
             $args += @("-CertPassword", "${{ secrets.WIN_CERT_PASSWORD }}")
           } else {
-            $args += @("-NoSign")
+            $args += "-NoSign"
           }
           & pwsh -NoProfile -File scripts/build-msix.ps1 @args
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -ne 0) { throw "MSIX build failed; portable exe is still published" }
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          (Get-FileHash dist/air_phantom-windows-amd64.exe -Algorithm SHA256).Hash.ToLower() |
+            Set-Content dist/exe.sha256 -Encoding ASCII
+          (Get-FileHash dist/air_phantom-windows-amd64.zip -Algorithm SHA256).Hash.ToLower() |
+            Set-Content dist/zip.sha256 -Encoding ASCII
+          if (Test-Path dist/air_phantom-windows-amd64.msix) {
+            (Get-FileHash dist/air_phantom-windows-amd64.msix -Algorithm SHA256).Hash.ToLower() |
+              Set-Content dist/msix.sha256 -Encoding ASCII
+          }
 
       - name: Generate latest.json
         shell: pwsh
         run: |
-          $version = "${{ github.ref_name }}" -replace '^phantom-v', ''
-          if (-not $version) { $version = "0.0.0" }
-          $hash = (Get-Content dist/sha256.txt -Raw).Trim()
-          $base = "${{ vars.AIR_CDN_BASE }}"
-          $manifest = @{
-            version = $version
+          $v = "${{ steps.ver.outputs.version }}"
+          $base = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}"
+          $exeHash = (Get-Content dist/exe.sha256 -Raw).Trim()
+          $zipHash = (Get-Content dist/zip.sha256 -Raw).Trim()
+
+          $entry = [ordered]@{
+            url = "$base/air_phantom-windows-amd64.exe"
+            sha256 = $exeHash
+            signature = ""
+            zip_url = "$base/air_phantom-windows-amd64.zip"
+            zip_sha256 = $zipHash
+            min_supported_version = "0.1.0"
+          }
+          if (Test-Path dist/msix.sha256) {
+            $entry.msix_url = "$base/air_phantom-windows-amd64.msix"
+            $entry.msix_sha256 = (Get-Content dist/msix.sha256 -Raw).Trim()
+          }
+
+          $manifest = [ordered]@{
+            version = $v
             released_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             protocol_version = 1
-            platforms = @{
-              "windows-amd64" = @{
-                url = "$base/air_phantom-windows-amd64.msix"
-                sha256 = $hash
-                signature = ""
-                min_supported_version = "1.0.0"
-              }
+            platforms = [ordered]@{
+              "windows-amd64" = $entry
               "linux-amd64" = $null
               "linux-arm64" = $null
               "macos-amd64" = $null
@@ -66,9 +117,22 @@ jobs:
           }
           $manifest | ConvertTo-Json -Depth 8 | Set-Content dist/latest.json -Encoding UTF8
 
-      - uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: air_phantom-windows
+          path: |
+            dist/air_phantom-windows-amd64.exe
+            dist/air_phantom-windows-amd64.zip
+            dist/air_phantom-windows-amd64.msix
+            dist/*.sha256
+            dist/latest.json
+          if-no-files-found: warn
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/air_phantom-windows-amd64.msix
-            dist/sha256.txt
+            dist/air_phantom-windows-amd64.*
+            dist/*.sha256
             dist/latest.json

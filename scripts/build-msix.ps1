@@ -72,7 +72,7 @@ try {
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
     Write-Host "=== build exe ===" -ForegroundColor Cyan
-    & pwsh -NoProfile -File (Join-Path $PSScriptRoot "build.ps1") -Output (Join-Path $stage "air_phantom.exe")
+    & pwsh -NoProfile -File (Join-Path $PSScriptRoot "build.ps1") -Output (Join-Path $stage "air_phantom.exe") -Version $msixVersion
     if ($LASTEXITCODE -ne 0) { throw "build.ps1 failed" }
 
     Copy-Item (Join-Path $root "packaging\AppxManifest.xml") (Join-Path $stage "AppxManifest.xml") -Force

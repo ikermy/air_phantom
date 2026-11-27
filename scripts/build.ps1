@@ -6,7 +6,8 @@
 #   pwsh -File scripts/build.ps1 -Console
 param(
     [switch]$Console,
-    [string]$Output = "air_phantom.exe"
+    [string]$Output = "air_phantom.exe",
+    [string]$Version = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -32,7 +33,10 @@ try {
         }
     }
 
-    $version = (Get-Content "ver.txt" -ErrorAction SilentlyContinue | Select-Object -First 1)
+    $version = $Version
+    if (-not $version) {
+        $version = (Get-Content "ver.txt" -ErrorAction SilentlyContinue | Select-Object -First 1)
+    }
     if (-not $version) { $version = "dev" }
     $buildTime = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     $gitCommit = (git rev-parse --short HEAD 2>$null)
