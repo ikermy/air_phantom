@@ -60,6 +60,12 @@ generated/
 # Overlay runtime state (geometry/opacity/click-through)
 config/overlay.state.json
 
+# Local config (machine-specific; phantom.example.yaml is tracked)
+config/phantom.yaml
+
+# Local build artifacts
+/*.exe
+
 # Temporary files
 tmp/
 temp/
