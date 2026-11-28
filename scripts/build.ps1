@@ -7,7 +7,11 @@
 param(
     [switch]$Console,
     [string]$Output = "air_phantom.exe",
-    [string]$Version = ""
+    [string]$Version = "",
+    # Build-time defaults для dev-сборки (пусто = production-значения).
+    [string]$APIURL = "",
+    [string]$GRPCEndpoint = "",
+    [switch]$GRPCInsecure
 )
 
 $ErrorActionPreference = "Stop"
@@ -46,6 +50,10 @@ try {
                "-X github.com/ikermy/air-common/v2/pkg/com.Version=$version " +
                "-X github.com/ikermy/air-common/v2/pkg/com.BuildTime=$buildTime " +
                "-X github.com/ikermy/air-common/v2/pkg/com.GitCommit=$gitCommit"
+
+    if ($APIURL) { $ldflags += " -X main.buildAPIURL=$APIURL" }
+    if ($GRPCEndpoint) { $ldflags += " -X main.buildGRPCEndpoint=$GRPCEndpoint" }
+    if ($GRPCInsecure) { $ldflags += " -X main.buildGRPCInsecure=1" }
 
     if (-not $Console) {
         # -H=windowsgui убирает консольное окно в обычном режиме.

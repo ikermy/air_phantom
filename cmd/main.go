@@ -23,7 +23,13 @@ import (
 )
 
 // version задаётся через -ldflags "-X main.version=...".
-var version = "dev"
+var (
+	version = "dev"
+	// Build-time defaults for dev-сборок (задаются через -ldflags).
+	buildAPIURL       = ""
+	buildGRPCEndpoint = ""
+	buildGRPCInsecure = ""
+)
 
 func main() {
 	// В обычном режиме (windowsgui) консоли нет — создаём её, чтобы показать
@@ -138,8 +144,11 @@ func main() {
 		}
 	}
 
+	if buildGRPCInsecure == "1" {
+		cloud.SetInsecure(true)
+	}
+
 	if cfg.CloudMode() {
-		logger.Info("Cloud enrollment: API %s", cfg.APIURL)
 		if err := initCloud(ctx, cfg, *enrollCode); err != nil {
 			fatalWait("Cloud enrollment: %v", err)
 		}
@@ -212,6 +221,12 @@ func cleanupLocal(ctx context.Context, cfg *domain.Config) {
 
 // initCloud выполняет enrollment (если задан код) или загружает сохранённую сессию.
 func initCloud(ctx context.Context, cfg *domain.Config, code string) error {
+	if cfg.APIURL == "" && buildAPIURL != "" {
+		cfg.APIURL = buildAPIURL
+	}
+	if cfg.GRPCEndpoint == "" && buildGRPCEndpoint != "" {
+		cfg.GRPCEndpoint = buildGRPCEndpoint
+	}
 	if cfg.APIURL == "" {
 		cfg.APIURL = domain.DefaultAPIURL
 	}
@@ -220,6 +235,7 @@ func initCloud(ctx context.Context, cfg *domain.Config, code string) error {
 	}
 	store := cloud.NewStore("")
 	if code != "" {
+		logger.Info("Cloud enrollment: API %s", cfg.APIURL)
 		cl := cloud.New(cfg.APIURL, "")
 		resp, err := cl.Enroll(ctx, code, cloud.DeviceInfo(version, cfg.ProtocolVersion))
 		if err != nil {
