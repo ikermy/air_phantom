@@ -202,6 +202,7 @@ func (a *App) cloudHeartbeat() {
 	req := cloud.HeartbeatRequest{
 		AgentVersion:    AgentVersion,
 		ProtocolVersion: a.cfg.ProtocolVersion,
+		LanIP:           cloud.LocalIPv4(),
 		Capabilities: map[string]bool{
 			"mic":        true,
 			"loopback":   true,

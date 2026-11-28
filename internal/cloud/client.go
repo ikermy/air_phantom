@@ -77,6 +77,7 @@ type HeartbeatRequest struct {
 	AgentVersion    string          `json:"agent_version"`
 	ProtocolVersion int             `json:"protocol_version"`
 	Capabilities    map[string]bool `json:"capabilities"`
+	LanIP           string          `json:"lan_ip,omitempty"`
 	Outputs         struct {
 		Overlay bool `json:"overlay"`
 		Web     bool `json:"web"`
