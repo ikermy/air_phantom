@@ -133,9 +133,18 @@ func (c *Client) Enroll(ctx context.Context, code string, in EnrollRequest) (*En
 	return &out, nil
 }
 
-// Heartbeat сообщает серверу, что агент жив.
-func (c *Client) Heartbeat(ctx context.Context, in HeartbeatRequest) error {
-	return c.do(ctx, http.MethodPost, "/v1/air/device/heartbeat", c.Token, in, nil)
+type HeartbeatResponse struct {
+	OK            bool  `json:"ok"`
+	ConfigVersion int64 `json:"config_version"`
+}
+
+// Heartbeat сообщает серверу, что агент жив, и возвращает версию конфига.
+func (c *Client) Heartbeat(ctx context.Context, in HeartbeatRequest) (*HeartbeatResponse, error) {
+	var out HeartbeatResponse
+	if err := c.do(ctx, http.MethodPost, "/v1/air/device/heartbeat", c.Token, in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // FetchConfig получает серверную конфигурацию устройства.

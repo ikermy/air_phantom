@@ -28,14 +28,18 @@ type Config struct {
 	// Output: overlay | web | both. Пусто — используются overlay.enabled/phone.enabled.
 	Output string `yaml:"output"`
 	// DeviceID/DeviceToken заполняются enrollment'ом, не читаются из yaml.
-	DeviceID    string        `yaml:"-"`
-	DeviceToken string        `yaml:"-"`
-	UID         uint64        `yaml:"uid"`
-	Language    string        `yaml:"language"`
-	Server      ServerConfig  `yaml:"server"`
-	Audio       AudioConfig   `yaml:"audio"`
-	Image       ImageConfig   `yaml:"image"`
-	Overlay     OverlayConfig `yaml:"overlay"`
+	DeviceID    string `yaml:"-"`
+	DeviceToken string `yaml:"-"`
+	// Debug оставляет консоль агента видимой; иначе окно скрывается после старта.
+	Debug bool `yaml:"debug"`
+	// RemoteConfigVersion — версия серверного конфига, применённая при старте.
+	RemoteConfigVersion int64         `yaml:"-"`
+	UID                 uint64        `yaml:"uid"`
+	Language            string        `yaml:"language"`
+	Server              ServerConfig  `yaml:"server"`
+	Audio               AudioConfig   `yaml:"audio"`
+	Image               ImageConfig   `yaml:"image"`
+	Overlay             OverlayConfig `yaml:"overlay"`
 	// Phone — Android-приложение/PWA (HTTP/WS-сервер и QR). nil — включено
 	// (обратная совместимость со старыми конфигами без блока phone).
 	Phone    *PhoneConfig    `yaml:"phone"`
@@ -269,6 +273,7 @@ func (c *Config) applyDefaults() {
 		c.Image.CaptureMode = DefaultCaptureMode
 	}
 	// Оверлей: размеры/шрифт/прозрачность по умолчанию (0 = не задано в конфиге).
+	c.Overlay.AlwaysOnTop = true
 	if c.Overlay.Width <= 0 {
 		c.Overlay.Width = DefaultOverlayWidth
 	}
@@ -343,10 +348,12 @@ func (c *Config) ApplyRemoteJSON(raw []byte) error {
 		OutputMode string            `json:"output_mode"`
 		Language   string            `json:"language"`
 		Hotkeys    map[string]string `json:"hotkeys"`
+		Debug      bool              `json:"debug"`
 	}
 	if err := json.Unmarshal(raw, &remote); err != nil {
 		return err
 	}
+	c.Debug = remote.Debug
 	switch remote.OutputMode {
 	case "overlay", "web", "both":
 		c.Output = remote.OutputMode

@@ -7,7 +7,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -153,6 +156,7 @@ func main() {
 	}
 
 	if cfg.CloudMode() {
+		cfg.RemoteConfigVersion = -1
 		for {
 			err := initCloud(ctx, cfg, *enrollCode)
 			if err == nil {
@@ -183,6 +187,12 @@ func main() {
 	a.Run()
 
 	<-a.ExitCh()
+	if a.RestartRequested() {
+		if err := restartAgent(); err != nil {
+			logger.Error("Agent restart: %v", err)
+		}
+		return
+	}
 	logger.Infoln("Приложение air_phantom завершено")
 }
 
@@ -207,6 +217,7 @@ func loadRemoteConfig(parent context.Context, cfg *domain.Config) {
 		logger.Warn("Cloud config: %v", err)
 		return
 	}
+	cfg.RemoteConfigVersion = resp.ConfigVersion
 	if len(resp.Config) == 0 {
 		return
 	}
@@ -215,6 +226,43 @@ func loadRemoteConfig(parent context.Context, cfg *domain.Config) {
 		return
 	}
 	logger.Info("Cloud config v%d: output=%s language=%s", resp.ConfigVersion, cfg.Output, cfg.Language)
+}
+
+// restartAgent запускает новую копию агента и завершает текущий процесс.
+// Сохраняем только явные оверрайды запуска; --enroll/--cleanup не переносим.
+func restartAgent() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	args := make([]string, 0, len(os.Args))
+	for i := 1; i < len(os.Args); i++ {
+		arg := os.Args[i]
+		switch {
+		case arg == "--config" || arg == "--api" || arg == "--grpc" || arg == "--mode":
+			if i+1 < len(os.Args) {
+				args = append(args, arg, os.Args[i+1])
+				i++
+			}
+		case strings.HasPrefix(arg, "--config="),
+			strings.HasPrefix(arg, "--api="),
+			strings.HasPrefix(arg, "--grpc="),
+			strings.HasPrefix(arg, "--mode="):
+			args = append(args, arg)
+		}
+	}
+	cmd := exec.Command(exe, args...)
+	cmd.Dir = filepath.Dir(exe)
+	cmd.Env = append(os.Environ(), "PHANTOM_RESTARTED=1")
+	// DETACHED_PROCESS: новая копия не наследует консоль завершающегося процесса.
+	if runtime.GOOS == "windows" {
+		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x00000008}
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	logger.Info("Agent: перезапуск с новыми настройками")
+	return nil
 }
 
 // hasCloudSession сообщает, сохранён ли device token (устройство привязано).

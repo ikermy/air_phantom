@@ -43,6 +43,8 @@ const (
 
 	swShow = 5
 
+	wmTimer = 0x0113
+
 	swpNoSize       = 0x0001
 	swpNoMove       = 0x0002
 	swpNoZOrder     = 0x0004
@@ -210,6 +212,7 @@ var (
 	procDispatchMessageW = user32.NewProc("DispatchMessageW")
 	procPostMessageW     = user32.NewProc("PostMessageW")
 	procShowWindow       = user32.NewProc("ShowWindow")
+	procSetTimer         = user32.NewProc("SetTimer")
 	procSetWindowPos     = user32.NewProc("SetWindowPos")
 	procGetWindowRect    = user32.NewProc("GetWindowRect")
 	procGetClientRect    = user32.NewProc("GetClientRect")
@@ -470,6 +473,8 @@ func (w *overlayWindow) init() error {
 	if w.o.AlwaysOnTop() {
 		procSetWindowPos.Call(uintptr(w.content), hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 		procSetWindowPos.Call(uintptr(w.chrome), hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+		// Некоторые приложения переставляют z-order; периодически поднимаем окна.
+		procSetTimer.Call(uintptr(w.content), 1, 1500, 0)
 	}
 
 	w.updateRegion()
@@ -969,6 +974,16 @@ func overlayWndProc(hwnd windows.Handle, msg uint32, wp, lp uintptr) uintptr {
 	}
 
 	switch msg {
+	case wmTimer:
+		if w != nil && w.o.AlwaysOnTop() {
+			if w.content != 0 {
+				procSetWindowPos.Call(uintptr(w.content), hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+			}
+			if h := w.chromeAt.Load(); h != 0 {
+				procSetWindowPos.Call(h, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+			}
+		}
+		return 0
 	case wmEraseBkgnd:
 		return 1
 	case wmPaint:

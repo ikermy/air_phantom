@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"air_phantom/internal/cloud"
@@ -42,6 +43,7 @@ type App struct {
 
 	baseLogingDone chan struct{} // Разрешает отображать QR код после всех базовых логов
 	exit           chan struct{}
+	restart        atomic.Bool
 }
 
 // AgentVersion заполняется из cmd/main.go (ldflags).
@@ -218,7 +220,8 @@ func (a *App) cloudHeartbeat() {
 	send := func() {
 		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
 		defer cancel()
-		if err := cl.Heartbeat(ctx, req); err != nil {
+		resp, err := cl.Heartbeat(ctx, req)
+		if err != nil {
 			if cloud.IsUnauthenticated(err) {
 				logger.Error("Cloud: устройство отозвано или токен недействителен — требуется повторная привязка")
 				a.cancel()
@@ -236,6 +239,13 @@ func (a *App) cloudHeartbeat() {
 			return
 		}
 		busyLogged = false
+		if a.cfg.RemoteConfigVersion >= 0 && resp.ConfigVersion > a.cfg.RemoteConfigVersion {
+			logger.Info("Cloud config: новая версия %d (применена %d) — перезапуск агента",
+				resp.ConfigVersion, a.cfg.RemoteConfigVersion)
+			a.restart.Store(true)
+			a.cancel()
+			return
+		}
 		logger.Debug("Cloud heartbeat: ok")
 	}
 
@@ -382,6 +392,10 @@ func (a *App) Run() {
 	if err := a.Phantom.Start(); err != nil {
 		logger.Fatal("Phantom: ошибка запуска: %v", err)
 	}
+	if a.cfg.CloudMode() && !a.cfg.Debug {
+		// Рабочее окно агента не нужно: оверлей остаётся, консоль скрывается.
+		console.Hide()
+	}
 
 	if a.Server != nil {
 		logger.Info("HTTP: сервер слушает %s", a.cfg.Server.Addr)
@@ -420,6 +434,9 @@ func (a *App) Run() {
 		}
 	}()
 }
+
+// RestartRequested сообщает, что агент завершился для применения нового конфига.
+func (a *App) RestartRequested() bool { return a.restart.Load() }
 
 // Shutdown инициирует завершение.
 func (a *App) Shutdown() {
