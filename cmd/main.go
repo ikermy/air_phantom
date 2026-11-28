@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"air_phantom/internal/app"
 	"air_phantom/internal/cloud"
@@ -152,6 +153,7 @@ func main() {
 		if err := initCloud(ctx, cfg, *enrollCode); err != nil {
 			fatalWait("Cloud enrollment: %v", err)
 		}
+		loadRemoteConfig(ctx, cfg)
 	}
 	app.AgentVersion = version
 
@@ -175,6 +177,26 @@ func fatalWait(format string, args ...any) {
 		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
 	}
 	os.Exit(1)
+}
+
+// loadRemoteConfig применяет серверные настройки устройства до запуска ядра.
+func loadRemoteConfig(parent context.Context, cfg *domain.Config) {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	cl := cloud.New(cfg.APIURL, cfg.DeviceToken)
+	resp, err := cl.FetchConfig(ctx)
+	if err != nil {
+		logger.Warn("Cloud config: %v", err)
+		return
+	}
+	if len(resp.Config) == 0 {
+		return
+	}
+	if err := cfg.ApplyRemoteJSON(resp.Config); err != nil {
+		logger.Warn("Cloud config: %v", err)
+		return
+	}
+	logger.Info("Cloud config v%d: output=%s language=%s", resp.ConfigVersion, cfg.Output, cfg.Language)
 }
 
 // hasCloudSession сообщает, сохранён ли device token (устройство привязано).

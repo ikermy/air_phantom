@@ -179,8 +179,8 @@ func New(parent context.Context, cfg *domain.Config) *App {
 	ph.SetOnShutdown(cancel)
 
 	logger.Info("Режимы вывода: overlay=%v phone=%v", cfg.Overlay.Enabled, cfg.PhoneEnabled())
-	if !cfg.Overlay.Enabled && !cfg.PhoneEnabled() {
-		logger.Warn("Оба режима вывода отключены: overlay.enabled=false и phone.enabled=false — ответы видны только в консоли (test_mode)")
+	if !cfg.Overlay.Enabled && !cfg.PhoneEnabled() && !cfg.WebOutput() {
+		logger.Warn("Все режимы вывода отключены: overlay.enabled=false, phone.enabled=false — ответы видны только в консоли (test_mode)")
 	}
 
 	a.Phantom = ph

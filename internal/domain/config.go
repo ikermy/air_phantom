@@ -3,6 +3,7 @@ package domain
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -329,6 +330,66 @@ func (c *Config) applyDefaults() {
 			Prompt: "Ты ассистент, помогающий на техническом собеседовании. Отвечай кратко и по делу.",
 		}}
 	}
+}
+
+// ApplyRemoteJSON применяет серверную конфигурацию устройства (output_mode,
+// language, hotkeys). Вызывается до запуска ядра, поэтому изменения из
+// air_front вступают в силу при следующем запуске агента.
+func (c *Config) ApplyRemoteJSON(raw []byte) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var remote struct {
+		OutputMode string            `json:"output_mode"`
+		Language   string            `json:"language"`
+		Hotkeys    map[string]string `json:"hotkeys"`
+	}
+	if err := json.Unmarshal(raw, &remote); err != nil {
+		return err
+	}
+	switch remote.OutputMode {
+	case "overlay", "web", "both":
+		c.Output = remote.OutputMode
+		c.ApplyOutput()
+	}
+	if v := strings.TrimSpace(remote.Language); v != "" {
+		c.Language = v
+	}
+	for key, value := range remote.Hotkeys {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		switch key {
+		case "toggle_mic":
+			c.Hotkeys.ToggleMic = value
+		case "toggle_loopback":
+			c.Hotkeys.ToggleLoopback = value
+		case "screenshot":
+			c.Hotkeys.Screenshot = value
+		case "send_screenshots":
+			c.Hotkeys.SendScreenshots = value
+		case "clear_buffer":
+			c.Hotkeys.ClearBuffer = value
+		case "scroll_up":
+			c.Hotkeys.ScrollUp = value
+		case "scroll_down":
+			c.Hotkeys.ScrollDown = value
+		case "nav_prev":
+			c.Hotkeys.NavPrev = value
+		case "nav_next":
+			c.Hotkeys.NavNext = value
+		case "tab_prev":
+			c.Hotkeys.TabPrev = value
+		case "tab_next":
+			c.Hotkeys.TabNext = value
+		case "reset_context":
+			c.Hotkeys.ResetContext = value
+		case "send_selection":
+			c.Hotkeys.SendSelection = value
+		}
+	}
+	return nil
 }
 
 // Hotkey возвращает комбинацию по ключу, подставляя дефолт, если не задана.
