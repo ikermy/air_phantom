@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -44,6 +45,12 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf("cloud: %s %s: HTTP %d: %s (%s)", e.Method, e.Path, e.Status, e.Message, e.Code)
 	}
 	return fmt.Sprintf("cloud: %s %s: HTTP %d: %s", e.Method, e.Path, e.Status, e.Message)
+}
+
+// IsUnauthenticated сообщает, что device token отклонён сервером.
+func IsUnauthenticated(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusUnauthorized
 }
 
 type EnrollRequest struct {

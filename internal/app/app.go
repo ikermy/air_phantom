@@ -219,6 +219,11 @@ func (a *App) cloudHeartbeat() {
 		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
 		defer cancel()
 		if err := cl.Heartbeat(ctx, req); err != nil {
+			if cloud.IsUnauthenticated(err) {
+				logger.Error("Cloud: устройство отозвано или токен недействителен — требуется повторная привязка")
+				a.cancel()
+				return
+			}
 			var apiErr *cloud.APIError
 			if errors.As(err, &apiErr) && apiErr.Code == "device_busy" {
 				if !busyLogged {

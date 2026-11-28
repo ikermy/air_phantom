@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -31,6 +32,8 @@ var (
 	buildGRPCEndpoint = ""
 	buildGRPCInsecure = ""
 )
+
+var errDeviceTokenInvalid = errors.New("device token is invalid")
 
 func main() {
 	// В обычном режиме (windowsgui) консоли нет — создаём её, чтобы показать
@@ -150,7 +153,22 @@ func main() {
 	}
 
 	if cfg.CloudMode() {
-		if err := initCloud(ctx, cfg, *enrollCode); err != nil {
+		for {
+			err := initCloud(ctx, cfg, *enrollCode)
+			if err == nil {
+				break
+			}
+			if errors.Is(err, errDeviceTokenInvalid) {
+				logger.Warn("Устройство отозвано или токен недействителен — нужен новый код привязки")
+				*enrollCode = ""
+				code := promptEnrollmentCode()
+				if code == "" {
+					logger.Info("Откройте air_front, получите новый код и запустите: air_phantom.exe --enroll <код>")
+					return
+				}
+				*enrollCode = code
+				continue
+			}
 			fatalWait("Cloud enrollment: %v", err)
 		}
 		loadRemoteConfig(ctx, cfg)
@@ -304,6 +322,22 @@ func initCloud(ctx context.Context, cfg *domain.Config, code string) error {
 	}
 	if cfg.GRPCEndpoint == "" {
 		cfg.GRPCEndpoint = sess.GRPCEndpoint
+	}
+
+	// Проверяем сохранённый токен до запуска ядра: после отзыва устройства
+	// (удаление сервиса, --cleanup на другом ПК, сброс БД) он недействителен,
+	// и агент не должен молча работать без cloud.
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	_, checkErr := cloud.New(cfg.APIURL, cfg.DeviceToken).FetchConfig(checkCtx)
+	cancel()
+	if checkErr != nil {
+		if cloud.IsUnauthenticated(checkErr) {
+			_ = store.Delete()
+			cfg.DeviceID = ""
+			cfg.DeviceToken = ""
+			return errDeviceTokenInvalid
+		}
+		logger.Warn("Cloud: не удалось проверить сессию: %v", checkErr)
 	}
 	return nil
 }
