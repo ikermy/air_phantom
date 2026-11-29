@@ -1000,11 +1000,12 @@ air-common/gen/ts/air/v1/...          // gRPC-Web TS (ts-protoc-gen) для air_
   `air_phantom-windows-amd64.exe`, `.zip` (exe + шаблон yaml), `.msix`, `*.sha256`, `latest.json`.
 - Portable `air_phantom.exe` — публичный артефакт для быстрого запуска; MSIX — рекомендуемый
   per-user вариант. Пока нет сертификата, exe/MSIX не подписаны (SmartScreen предупредит).
-- Страница в `air_front`: кнопка «Скачать» → `GET /v1/air/download`, который отдаёт URL последнего
-  GitHub Release (exe/zip/msix) и `latest.json`.
+- Страница в `air_front`: кнопка «Скачать» → `GET /v1/air/download`, который по умолчанию отдаёт
+  **MSIX** последнего GitHub Release; exe/zip доступны прямыми ссылками. В dev отдаётся локальная
+  сборка `air_phantom-windows-amd64-dev.exe` через `AIR_ARTIFACT_URL`.
 - Без секретов в скачиваемом yaml; шаблон копируется в `LocalCacheFolder` при первом запуске
   (внутри MSIX-контейнера писать нельзя).
-- Пример: `https://github.com/ikermy/air_phantom/releases/latest/download/air_phantom-windows-amd64.exe`
+- Пример: `https://github.com/ikermy/air_phantom/releases/latest/download/air_phantom-windows-amd64.msix`
 - **Важно:** если репозиторий private, GitHub Releases доступны только участникам. Для публичной
   раздачи нужен один из вариантов:
   (a) отдельный **public releases-only** репозиторий и PAT (`RELEASE_TOKEN`) для публикации;
