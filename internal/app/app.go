@@ -240,6 +240,17 @@ func (a *App) cloudHeartbeat() {
 			return
 		}
 		busyLogged = false
+		switch resp.Command {
+		case "stop":
+			logger.Info("Cloud: получена команда остановки — завершение работы агента")
+			a.cancel()
+			return
+		case "restart":
+			logger.Info("Cloud: получена команда перезапуска — перезапуск агента")
+			a.restart.Store(true)
+			a.cancel()
+			return
+		}
 		if a.cfg.RemoteConfigVersion >= 0 && resp.ConfigVersion > a.cfg.RemoteConfigVersion {
 			logger.Info("Cloud config: новая версия %d (применена %d) — перезапуск агента",
 				resp.ConfigVersion, a.cfg.RemoteConfigVersion)

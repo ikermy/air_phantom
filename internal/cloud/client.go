@@ -134,8 +134,9 @@ func (c *Client) Enroll(ctx context.Context, code string, in EnrollRequest) (*En
 }
 
 type HeartbeatResponse struct {
-	OK            bool  `json:"ok"`
-	ConfigVersion int64 `json:"config_version"`
+	OK            bool   `json:"ok"`
+	ConfigVersion int64  `json:"config_version"`
+	Command       string `json:"command,omitempty"`
 }
 
 // Heartbeat сообщает серверу, что агент жив, и возвращает версию конфига.
