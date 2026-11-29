@@ -9,7 +9,7 @@
 #   Import-Certificate -FilePath .\air_phantom-cert.cer -CertStoreLocation Cert:\LocalMachine\Root
 #   Import-Certificate -FilePath .\air_phantom-cert.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
 param(
-    [string]$Subject = "CN=AirPhantom Development",
+    [string]$Subject = "CN=kermy",
     [string]$Password = "",
     [string]$OutDir = ".",
     [int]$Years = 3

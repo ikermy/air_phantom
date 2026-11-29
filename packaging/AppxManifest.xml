@@ -10,7 +10,7 @@
        scripts/build-msix.ps1 replaces it with -Publisher when provided. -->
   <Identity
     Name="AirPhantom"
-    Publisher="CN=AirPhantom Development"
+    Publisher="CN=kermy"
     Version="1.0.0.0"
     ProcessorArchitecture="x64" />
 
