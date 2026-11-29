@@ -1015,6 +1015,23 @@ air-common/gen/ts/air/v1/...          // gRPC-Web TS (ts-protoc-gen) для air_
   видимость будет переключена владельцем перед полноценным релизом.
 - Web-viewer не требует скачивания: открывается по QR/ссылке из `air_front` (PWA).
 
+#### Подпись MSIX (убрать «publisher certificate could not be verified»)
+1. Нужен **code-signing сертификат**, Subject которого совпадает с Publisher манифеста.
+   Для всех пользователей — сертификат публичного УЦ (OV/EV); self-signed подходит только
+   для тестов, и его root нужно установить на каждой машине.
+2. GitHub → Settings → Secrets and variables → Actions:
+   - secret `WIN_CERT_PFX_BASE64` — PFX в base64 (одна строка);
+   - secret `WIN_CERT_PASSWORD` — пароль PFX;
+   - variable `WIN_CERT_PUBLISHER` — можно не задавать: `scripts/build-msix.ps1`
+     берёт Subject из PFX и подставляет его в `AppxManifest.xml`.
+3. Пересобрать тег: workflow подпишет exe и MSIX (`signtool /fd SHA256 /tr ...`).
+4. Проверка: `signtool verify /pa /v air_phantom-windows-amd64.msix`.
+5. Self-signed для локального теста:
+   `pwsh -File scripts/new-selfsigned-cert.ps1`, затем от администратора импортировать
+   `.cer` в `LocalMachine\Root` и `LocalMachine\TrustedPeople`.
+6. Подпись exe не отменяет SmartScreen-репутацию: OV-сертификату нужно время, EV —
+   предпочтительнее. Для MSIX достаточно доверенной цепочки сертификата.
+
 ### 12.2 Production
 - **MSIX** (per-user) + Authenticode-подпись; StartupTask для автозапуска.
 - Автообновление через App Installer/`.appinstaller`; `latest.json` — для backend-проверки версии.
