@@ -68,8 +68,9 @@ func New(parent context.Context, cfg *domain.Config) *App {
 	}
 	if cfg.Overlay.Enabled {
 		ov := overlay.New(ctx, cfg.Overlay)
-		if !cfg.PhoneEnabled() {
+		if !cfg.PhoneEnabled() && !cfg.WebOutput() {
 			// Оверлей — единственный канал вывода: крестик завершает приложение.
+			// Если включён web/оба режима, телефон продолжает работать без оверлея.
 			ov.SetOnClose(cancel)
 		}
 		sinks = append(sinks, ov)
