@@ -83,3 +83,6 @@ temp/
 *.iml
 out/
 go.work.sum
+*.pfx
+*.cer
+*.p12
