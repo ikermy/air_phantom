@@ -13,6 +13,19 @@ param(
     [switch]$NoSign
 )
 
+# Publisher в манифесте обязан совпадать с Subject сертификата. Если явно не
+# задан — берём из PFX, чтобы не было ошибки "publisher certificate could not
+# be verified" из-за расхождения.
+if ($CertPath -and -not $Publisher) {
+    try {
+        $x509 = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($CertPath, $CertPassword)
+        $Publisher = $x509.Subject
+        Write-Host "Publisher из сертификата: $Publisher" -ForegroundColor Cyan
+    } catch {
+        throw "Не удалось прочитать сертификат ${CertPath}: $_"
+    }
+}
+
 function Find-SdkTool([string]$name) {
     $cmd = Get-Command $name -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
