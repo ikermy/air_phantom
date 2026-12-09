@@ -48,6 +48,3 @@ func (d *DB) HandlerClose() {
 func (d *DB) CloseDoneCh() {
 	d.done.Do(func() { close(d.DoneCh) })
 }
-
-// GetExitCh возвращает канал завершения приложения.
-func (d *DB) GetExitCh() <-chan struct{} { return d.Exit }

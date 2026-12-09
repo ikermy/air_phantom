@@ -1,9 +1,6 @@
 # air_phantom — конфигурация.
 # Скопируйте в config/phantom.yml (или config/phantom.yaml) и при необходимости измените.
 
-# Тестовый режим: ответы модели выводятся в консоль, телефон не требуется.
-test_mode: false
-
 # userID платформы (используется только в local dev; в cloud — device token).
 uid: 1
 

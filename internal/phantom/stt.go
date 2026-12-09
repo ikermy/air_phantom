@@ -24,10 +24,9 @@ type STT struct {
 	uid      uint64
 	onResult func(source domain.Source, text string, final bool)
 
-	mu      sync.Mutex
-	segs    map[domain.Source]*segmenter
-	closed  bool
-	samples int // порог тишины в сэмплах
+	mu     sync.Mutex
+	segs   map[domain.Source]*segmenter
+	closed bool
 }
 
 type segmenter struct {
@@ -48,16 +47,6 @@ func NewSTT(m Model, uid uint64, onResult func(domain.Source, string, bool)) *ST
 	}
 }
 
-// SetSilenceMS задаёт длительность паузы для завершения сегмента.
-func (s *STT) SetSilenceMS(sampleRate, ms int) {
-	if sampleRate <= 0 || ms <= 0 {
-		return
-	}
-	s.mu.Lock()
-	s.samples = sampleRate * ms / 1000
-	s.mu.Unlock()
-}
-
 // Feed принимает PCM16 чанк.
 func (s *STT) Feed(source domain.Source, pcm []byte) {
 	s.mu.Lock()
@@ -70,9 +59,9 @@ func (s *STT) Feed(source domain.Source, pcm []byte) {
 		seg = newSegmenter(16000)
 		s.segs[source] = seg
 	}
-	silenceLimit := s.samples
 	s.mu.Unlock()
 
+	silenceLimit := seg.silenceLimit
 	samples := bytesToInt16(pcm)
 	var flush []int16
 	var peak int
@@ -91,9 +80,6 @@ func (s *STT) Feed(source domain.Source, pcm []byte) {
 		} else if seg.speech {
 			seg.silence++
 		}
-	}
-	if silenceLimit <= 0 {
-		silenceLimit = 16000 * 800 / 1000
 	}
 	if seg.speech && seg.silence >= silenceLimit {
 		flush = seg.buf[:len(seg.buf)-seg.silence]

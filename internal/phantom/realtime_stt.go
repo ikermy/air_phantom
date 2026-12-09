@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"air_phantom/internal/domain"
+	"air_phantom/internal/metrics"
 
 	"github.com/ikermy/air-common/v2/pkg/model"
 	"github.com/ikermy/air-logger/v2/pkg/logger"
@@ -89,7 +90,9 @@ func (r *RealtimeSTT) Send(source domain.Source, pcm []byte) {
 	}
 	if err := r.model.SendRealtimeAudio(r.uid, s.respId, pcm); err != nil {
 		logger.Error("RealtimeSTT (%s): отправка аудио: %v", source, err)
+		return
 	}
+	metrics.STTChunks.WithLabelValues(string(source)).Inc()
 }
 
 // consume читает события сессии, публикует interim и завершает реплику по паузе.

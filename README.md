@@ -128,8 +128,6 @@ All combinations are configurable in `phantom.yaml` and from `air_front`.
 | `--mode overlay\|web\|both` | override the output mode |
 | `--api`, `--grpc` | override the cloud endpoints |
 | `--config`, `--env` | alternative config and secrets paths |
-| `--test` | console output only, no overlay or viewer |
-| `--diag` | check the model/API key without starting capture |
 | `--cleanup` | revoke the device and delete local data |
 | `--version` | print the version and exit |
 

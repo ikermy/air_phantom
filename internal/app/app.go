@@ -63,9 +63,6 @@ func New(parent context.Context, cfg *domain.Config) *App {
 	}
 
 	sinks := []phantom.Sink{}
-	if cfg.TestMode {
-		sinks = append(sinks, phantom.NewConsoleSink())
-	}
 	if cfg.Overlay.Enabled {
 		ov := overlay.New(ctx, cfg.Overlay)
 		if !cfg.PhoneEnabled() && !cfg.WebOutput() {
@@ -155,26 +152,23 @@ func New(parent context.Context, cfg *domain.Config) *App {
 		ph.AddSink(hub)
 		// В обычном режиме окно с QR скрывается, как только телефон подключился,
 		// и возвращается при отключении (чтобы можно было отсканировать заново).
-		// В тестовом режиме консоль остаётся видимой — в неё идут ответы модели.
-		if !cfg.TestMode {
-			var (
-				cmu       sync.Mutex
-				showTimer *time.Timer
-			)
-			hub.SetOnConnChange(func(n int) {
-				cmu.Lock()
-				defer cmu.Unlock()
-				if showTimer != nil {
-					showTimer.Stop()
-					showTimer = nil
-				}
-				if n > 0 {
-					console.Hide()
-					return
-				}
-				showTimer = time.AfterFunc(2*time.Second, console.Show)
-			})
-		}
+		var (
+			cmu       sync.Mutex
+			showTimer *time.Timer
+		)
+		hub.SetOnConnChange(func(n int) {
+			cmu.Lock()
+			defer cmu.Unlock()
+			if showTimer != nil {
+				showTimer.Stop()
+				showTimer = nil
+			}
+			if n > 0 {
+				console.Hide()
+				return
+			}
+			showTimer = time.AfterFunc(2*time.Second, console.Show)
+		})
 	} else {
 		logger.Info("Режим телефона/PWA отключён (phone.enabled=false)")
 	}
@@ -183,7 +177,7 @@ func New(parent context.Context, cfg *domain.Config) *App {
 
 	logger.Info("Режимы вывода: overlay=%v phone=%v", cfg.Overlay.Enabled, cfg.PhoneEnabled())
 	if !cfg.Overlay.Enabled && !cfg.PhoneEnabled() && !cfg.WebOutput() {
-		logger.Warn("Все режимы вывода отключены: overlay.enabled=false, phone.enabled=false — ответы видны только в консоли (test_mode)")
+		logger.Warn("Все режимы вывода отключены: overlay.enabled=false, phone.enabled=false — ответы никуда не выводятся")
 	}
 
 	a.Phantom = ph

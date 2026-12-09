@@ -15,8 +15,7 @@ import (
 // Config — корневая конфигурация air_phantom (config/phantom.yml).
 type Config struct {
 	// Source — путь к фактически загруженному файлу ("" — значения по умолчанию).
-	Source   string `yaml:"-"`
-	TestMode bool   `yaml:"test_mode"`
+	Source string `yaml:"-"`
 	// Mode: "cloud" (production, gateway) или "local" (dev, DB/Router).
 	// Пустое значение = cloud: подключение только через air_front.
 	// Локальный режим включается явно.
@@ -72,7 +71,6 @@ type AudioConfig struct {
 	MicDevice      string `yaml:"mic_device"`
 	LoopbackDevice string `yaml:"loopback_device"`
 	SampleRate     int    `yaml:"sample_rate"`
-	SegmentMS      int    `yaml:"segment_ms"`
 }
 
 type ImageConfig struct {
@@ -309,9 +307,6 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Audio.SampleRate <= 0 {
 		c.Audio.SampleRate = DefaultSampleRate
-	}
-	if c.Audio.SegmentMS <= 0 {
-		c.Audio.SegmentMS = DefaultSegmentMS
 	}
 	if c.Mode == "" {
 		c.Mode = "cloud"

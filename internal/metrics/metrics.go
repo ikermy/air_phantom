@@ -3,7 +3,6 @@ package metrics
 import (
 	"net/http"
 	"sync"
-	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -52,9 +51,4 @@ func registerCollector(collector prometheus.Collector) {
 func Handler() http.Handler {
 	Register()
 	return promhttp.Handler()
-}
-
-// ObserveDuration фиксирует длительность операции.
-func ObserveDuration(observer prometheus.Observer, startedAt time.Time) {
-	observer.Observe(time.Since(startedAt).Seconds())
 }

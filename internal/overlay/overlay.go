@@ -377,7 +377,6 @@ func (o *Overlay) SetFontSize(v int) int {
 	}
 	return out
 }
-func (o *Overlay) ShowSTT() bool { return o.cfg.ShowSTT }
 func (o *Overlay) AlwaysOnTop() bool {
 	return o.cfg.AlwaysOnTop
 }

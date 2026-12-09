@@ -5,7 +5,6 @@ const (
 	DefaultHTTPAddr    = "0.0.0.0:8090"
 	DefaultJPEGQuality = 80
 	DefaultMaxBuffer   = 6
-	DefaultSegmentMS   = 800
 	DefaultSampleRate  = 16000
 	DefaultCaptureMode = "window"
 

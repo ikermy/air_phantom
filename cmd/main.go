@@ -33,7 +33,6 @@ var (
 	// Build-time defaults for dev-сборок (задаются через -ldflags).
 	buildAPIURL       = ""
 	buildGRPCEndpoint = ""
-	buildGRPCInsecure = ""
 )
 
 var errDeviceTokenInvalid = errors.New("device token is invalid")
@@ -45,8 +44,6 @@ func main() {
 
 	configPath := flag.String("config", "", "путь к конфигурации (по умолчанию config/phantom.yml)")
 	envFile := flag.String("env", ".env", "путь к файлу с секретами (.env)")
-	testMode := flag.Bool("test", false, "тестовый режим: ответы в консоль, без телефона")
-	diag := flag.Bool("diag", false, "диагностика модели/ключа без запуска захвата")
 	enrollCode := flag.String("enroll", "", "код привязки из air_front (cloud)")
 	outputMode := flag.String("mode", "", "режим вывода: overlay|web|both")
 	apiURL := flag.String("api", "", "API URL orchestrator (cloud)")
@@ -104,9 +101,6 @@ func main() {
 	if *grpcEndpoint != "" {
 		cfg.GRPCEndpoint = *grpcEndpoint
 	}
-	if *testMode {
-		cfg.TestMode = true
-	}
 	if *outputMode != "" {
 		cfg.Output = *outputMode
 		cfg.ApplyOutput()
@@ -151,10 +145,6 @@ func main() {
 		}
 	}
 
-	if buildGRPCInsecure == "1" {
-		cloud.SetInsecure(true)
-	}
-
 	if cfg.CloudMode() {
 		cfg.RemoteConfigVersion = -1
 		for {
@@ -180,10 +170,6 @@ func main() {
 	app.AgentVersion = version
 
 	a := app.New(ctx, cfg)
-	if *diag {
-		logger.Infoln("Режим диагностики: запуск захвата пропущен")
-		return
-	}
 	a.Run()
 
 	<-a.ExitCh()
@@ -405,9 +391,6 @@ func applyEnv(cfg *domain.Config) {
 	if v := env.Get("PHANTOM_OUTPUT"); v != "" {
 		cfg.Output = v
 		cfg.ApplyOutput()
-	}
-	if v := env.Get("PHANTOM_TEST_MODE"); v == "1" || v == "true" {
-		cfg.TestMode = true
 	}
 	if v := env.Get("PHANTOM_HTTP_ADDR"); v != "" {
 		cfg.Server.Addr = v

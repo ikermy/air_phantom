@@ -94,7 +94,6 @@ func (m *AudioManager) newSource(source domain.Source, kind malgo.DeviceType, sp
 	if kind == malgo.Loopback {
 		enumKind = malgo.Playback
 	}
-	m.logDeviceList(source, enumKind)
 
 	var deviceID unsafe.Pointer
 	var desc string
@@ -150,52 +149,6 @@ func (m *AudioManager) newSource(source domain.Source, kind malgo.DeviceType, sp
 	}
 	src.device = device
 	return src, nil
-}
-
-// logDeviceList печатает список устройств нужного вида (для диагностики выбора).
-func (m *AudioManager) logDeviceList(source domain.Source, kind malgo.DeviceType) {
-	devices, err := m.ctx.Devices(kind)
-	if err != nil {
-		logger.Warn("Audio: не удалось перечислить устройства (%s): %v", source, err)
-		return
-	}
-	if len(devices) == 0 {
-		logger.Warn("Audio: устройства (%s) не найдены", source)
-		return
-	}
-	logger.Info("Audio: устройства (%s), всего %d:", source, len(devices))
-	for i := range devices {
-		d := &devices[i]
-		mark := ""
-		if d.IsDefault != 0 {
-			mark = " [по умолчанию]"
-		}
-		logger.Info("  [%d] %s%s%s", i, d.Name(), mark, formatList(d.Formats))
-	}
-}
-
-// formatList кратко описывает поддерживаемые форматы устройства.
-func formatList(formats []malgo.DataFormat) string {
-	if len(formats) == 0 {
-		return ""
-	}
-	seen := make(map[string]bool, len(formats))
-	parts := make([]string, 0, len(formats))
-	for _, f := range formats {
-		s := fmt.Sprintf("%dГц/%dch", f.SampleRate, f.Channels)
-		if seen[s] {
-			continue
-		}
-		seen[s] = true
-		parts = append(parts, s)
-		if len(parts) >= 6 {
-			break
-		}
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return " (" + strings.Join(parts, ", ") + ")"
 }
 
 // findDevice выбирает устройство по спецификации ("" / "default" — системное
@@ -282,15 +235,6 @@ func (m *AudioManager) SetEnabled(source domain.Source, enabled bool) {
 	}
 	src.enabled.Store(enabled)
 	logger.Info("Audio: %s enabled=%v", source, enabled)
-}
-
-// Enabled сообщает состояние источника.
-func (m *AudioManager) Enabled(source domain.Source) bool {
-	src := m.source(source)
-	if src == nil {
-		return false
-	}
-	return src.enabled.Load()
 }
 
 func (m *AudioManager) source(source domain.Source) *audioSource {

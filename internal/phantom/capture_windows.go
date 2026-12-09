@@ -21,9 +21,7 @@ var (
 	procGetWindowRect         = user32dll.NewProc("GetWindowRect")
 	procIsIconic              = user32dll.NewProc("IsIconic")
 	procMonitorFromWindow     = user32dll.NewProc("MonitorFromWindow")
-	procMonitorFromPoint      = user32dll.NewProc("MonitorFromPoint")
 	procGetMonitorInfoW       = user32dll.NewProc("GetMonitorInfoW")
-	procGetCursorPos          = user32dll.NewProc("GetCursorPos")
 	procDwmGetWindowAttribute = dwmapiDll.NewProc("DwmGetWindowAttribute")
 )
 
@@ -76,20 +74,6 @@ func activeMonitorBounds() (image.Rectangle, bool) {
 		return image.Rectangle{}, false
 	}
 	mon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
-	if mon == 0 {
-		return image.Rectangle{}, false
-	}
-	return monitorRect(mon)
-}
-
-// cursorMonitorBounds возвращает прямоугольник монитора под курсором.
-func cursorMonitorBounds() (image.Rectangle, bool) {
-	var pt pointStruct
-	if ok, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt))); ok == 0 {
-		return image.Rectangle{}, false
-	}
-	packed := uintptr(uint32(pt.X)) | uintptr(uint32(pt.Y))<<32
-	mon, _, _ := procMonitorFromPoint.Call(packed, monitorDefaultToNearest)
 	if mon == 0 {
 		return image.Rectangle{}, false
 	}

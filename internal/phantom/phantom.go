@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"air_phantom/internal/domain"
+	"air_phantom/internal/metrics"
 
 	"github.com/ikermy/air-common/v2/pkg/model"
 	"github.com/ikermy/air-logger/v2/pkg/logger"
@@ -67,14 +68,9 @@ type Phantom struct {
 	loopQ    chan pendingReq
 	reqSeq   atomic.Uint64
 
-	mic          atomic.Bool
-	loop         atomic.Bool
-	seq          atomic.Uint64
-	lastSt       atomic.Value // string — последний распознанный текст (для промпта)
-	micDataOnce  atomic.Bool  // первая порция данных с микрофона (диагностика)
-	loopDataOnce atomic.Bool  // первая порция данных с loopback (диагностика)
-	loopPeak     atomic.Int64 // макс. амплитуда loopback с последнего отчёта (диагностика)
-	loopChunks   atomic.Int64 // счётчик чанков loopback (диагностика)
+	mic  atomic.Bool
+	loop atomic.Bool
+	seq  atomic.Uint64
 
 	// onShutdown вызывается по команде shutdown от клиента (завершение приложения).
 	onShutdown func()
@@ -112,7 +108,6 @@ func New(ctx context.Context, cfg *domain.Config, m Model, doneCh chan struct{},
 	p.mainHigh = make(chan pendingReq, 16)
 	p.mainLow = make(chan pendingReq, 16)
 	p.loopQ = make(chan pendingReq, 16)
-	p.lastSt.Store("")
 	return p
 }
 
@@ -162,7 +157,7 @@ func (p *Phantom) Start() error {
 
 	p.registerHotkeys()
 	p.emitStatus()
-	logger.Info("Phantom: ядро запущено (uid=%d, тестовый режим=%v)", p.cfg.UID, p.cfg.TestMode)
+	logger.Info("Phantom: ядро запущено (uid=%d)", p.cfg.UID)
 	return nil
 }
 
@@ -259,6 +254,7 @@ func (p *Phantom) registerHotkeys() {
 const contextHotkeyPrefix = "context_"
 
 func (p *Phantom) runAction(a HotkeyAction) {
+	metrics.HotkeyActions.WithLabelValues(a.Key).Inc()
 	if n, ok := contextHotkeyIndex(a.Key); ok {
 		p.ActivateContext(n)
 		return
@@ -317,7 +313,6 @@ func (p *Phantom) ResetContext() {
 	p.dialogLoop = 0
 	p.recent = nil
 	p.mu.Unlock()
-	p.lastSt.Store("")
 	p.emit(domain.Event{Type: domain.EventContextReset})
 	p.emit(domain.Event{Type: domain.EventInfo, Message: "контекст сброшен: новый dialogID"})
 }
@@ -376,7 +371,6 @@ func (p *Phantom) SetMic(v bool) {
 		p.audio.SetEnabled(domain.SourceMic, v)
 	}
 	if v {
-		p.micDataOnce.Store(false)
 		if p.stt == nil {
 			p.emit(domain.Event{Type: domain.EventError, Message: "STT недоступен: модель/ключ не инициализированы (проверьте DB_HOST и API-ключ)"})
 		}
@@ -391,12 +385,6 @@ func (p *Phantom) SetMic(v bool) {
 func (p *Phantom) ToggleLoopback() {
 	v := !p.loop.Load()
 	p.loop.Store(v)
-	if v {
-		// Сбрасываем диагностику, чтобы при каждом включении видеть данные.
-		p.loopDataOnce.Store(false)
-		p.loopPeak.Store(0)
-		p.loopChunks.Store(0)
-	}
 	if p.audio != nil {
 		p.audio.SetEnabled(domain.SourceSystem, v)
 	}
@@ -447,6 +435,7 @@ func (p *Phantom) TakeScreenshot() {
 		p.emit(domain.Event{Type: domain.EventError, Message: err.Error()})
 		return
 	}
+	metrics.Screenshots.Inc()
 
 	p.mu.Lock()
 	p.buffer = append(p.buffer, shot)
@@ -584,34 +573,6 @@ func (p *Phantom) Snapshot() {
 }
 
 func (p *Phantom) onAudio(source domain.Source, pcm []byte) {
-	if source == domain.SourceMic && len(pcm) > 0 && p.micDataOnce.CompareAndSwap(false, true) {
-		logger.Info("Audio: первые данные с микрофона (%d байт/чанк)", len(pcm))
-	}
-	if source == domain.SourceSystem && len(pcm) > 0 {
-		// Пик показывает, идёт ли реальный звук (0 — устройство отдаёт тишину,
-		// значит выбран не тот endpoint loopback).
-		var peak int
-		for _, v := range bytesToInt16(pcm) {
-			if a := absInt16(v); a > peak {
-				peak = a
-			}
-		}
-		if p.loopDataOnce.CompareAndSwap(false, true) {
-			logger.Info("Audio: первые данные с loopback (%d байт/чанк, пик=%d)", len(pcm), peak)
-		}
-		// Отчёт о максимальном уровне примерно раз в 2 секунды (320 байт =
-		// 10 мс при 16 кГц → 200 чанков). Помогает понять, слышит ли loopback
-		// хоть что-то, даже если речи/пауз ещё не хватило на сегмент.
-		for {
-			old := p.loopPeak.Load()
-			if int64(peak) <= old || p.loopPeak.CompareAndSwap(old, int64(peak)) {
-				break
-			}
-		}
-		if p.loopChunks.Add(1)%200 == 0 {
-			logger.Info("Audio: loopback уровень (~2с), макс=%d", p.loopPeak.Swap(0))
-		}
-	}
 	// Realtime-распознавание (если доступно) — иначе batch.
 	if p.rtSTT != nil && p.rtSTT.Active(source) {
 		p.rtSTT.Send(source, pcm)
@@ -625,7 +586,11 @@ func (p *Phantom) onAudio(source domain.Source, pcm []byte) {
 
 func (p *Phantom) onTranscript(source domain.Source, text string, final bool) {
 	if text != "" {
-		p.lastSt.Store(text)
+		kind := "interim"
+		if final {
+			kind = "final"
+		}
+		metrics.STTTranscripts.WithLabelValues(string(source), kind).Inc()
 	}
 	p.emit(domain.Event{Type: domain.EventSTT, Source: source, Text: text, Final: final})
 	if final && strings.TrimSpace(text) != "" {
@@ -753,6 +718,9 @@ func (p *Phantom) executeRequest(req pendingReq) {
 		defer req.onDone()
 	}
 	if p.model == nil {
+		if req.origin == domain.OriginScreenshot {
+			metrics.VisionRequests.WithLabelValues("error").Inc()
+		}
 		p.emit(domain.Event{Type: domain.EventError, Message: "модель недоступна", Origin: req.origin, RequestID: req.requestID})
 		return
 	}
@@ -806,11 +774,17 @@ func (p *Phantom) executeRequest(req pendingReq) {
 	if err != nil {
 		msg := sanitizeError(err.Error())
 		logger.Error("Phantom: ошибка модели (origin=%s): %s", req.origin, msg)
+		if req.origin == domain.OriginScreenshot {
+			metrics.VisionRequests.WithLabelValues("error").Inc()
+		}
 		p.emit(domain.Event{Type: domain.EventError, Message: "модель: " + msg, Origin: req.origin, RequestID: req.requestID})
 		// Сессия могла «залипнуть» на сломанном респонденте — сбрасываем
 		// dialogID канала, чтобы следующий запрос продолжил работу с новым.
 		p.resetDialogFor(req.origin)
 		return
+	}
+	if req.origin == domain.OriginScreenshot {
+		metrics.VisionRequests.WithLabelValues("success").Inc()
 	}
 	finalMsg := extractAssistantMessage(acc.String())
 	// Пустой message = «молчи» (например, loopback услышал не вопрос) — ничего не публикуем.
@@ -826,13 +800,6 @@ func (p *Phantom) executeRequest(req pendingReq) {
 	p.emit(domain.Event{Type: domain.EventAnswerDone, Message: finalMsg, Origin: req.origin, RequestID: req.requestID})
 }
 
-func (p *Phantom) lastTranscript() string {
-	if v, ok := p.lastSt.Load().(string); ok {
-		return v
-	}
-	return ""
-}
-
 func (p *Phantom) emit(ev domain.Event) {
 	for _, s := range p.sinks {
 		s.Emit(ev)
@@ -841,11 +808,6 @@ func (p *Phantom) emit(ev domain.Event) {
 
 func (p *Phantom) emitStatus() {
 	p.emit(p.Status())
-}
-
-// composePrompt собирает промпт из системного контекста, последней реплики и запроса.
-func (p *Phantom) composePrompt(extra string) string {
-	return p.composePromptWith(extra, "")
 }
 
 // composePromptWith добавляет к общему промпту дополнительную инструкцию канала

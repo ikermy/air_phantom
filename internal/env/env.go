@@ -88,11 +88,3 @@ func parseLine(line string) (key, value string, ok bool) {
 
 // Get возвращает значение переменной окружения.
 func Get(key string) string { return os.Getenv(key) }
-
-// GetDefault возвращает значение или def, если переменная пуста.
-func GetDefault(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
-}

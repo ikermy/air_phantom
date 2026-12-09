@@ -32,9 +32,6 @@ func NewCapture(quality int, mode string) (*Capture, error) {
 	return &Capture{quality: quality, mode: mode, dir: dir}, nil
 }
 
-// Dir возвращает каталог временных кадров.
-func (c *Capture) Dir() string { return c.dir }
-
 // Grab делает снимок и возвращает метаданные с абсолютным путём к файлу.
 func (c *Capture) Grab() (*domain.Screenshot, error) {
 	img, rect, err := c.capture()
