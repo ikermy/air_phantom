@@ -10,8 +10,7 @@ param(
     [string]$Version = "",
     # Build-time defaults для dev-сборки (пусто = production-значения).
     [string]$APIURL = "",
-    [string]$GRPCEndpoint = "",
-    [switch]$GRPCInsecure
+    [string]$GRPCEndpoint = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -53,7 +52,6 @@ try {
 
     if ($APIURL) { $ldflags += " -X main.buildAPIURL=$APIURL" }
     if ($GRPCEndpoint) { $ldflags += " -X main.buildGRPCEndpoint=$GRPCEndpoint" }
-    if ($GRPCInsecure) { $ldflags += " -X main.buildGRPCInsecure=1" }
 
     if (-not $Console) {
         # -H=windowsgui убирает консольное окно в обычном режиме.

@@ -1,0 +1,182 @@
+name: deploy-master
+
+# Авто-деплой артефактов air_phantom на VPS при каждом коммите в master.
+# Собирается Windows-агент (exe/zip + latest.json + sha256) и копируется на VPS
+# через SSH/scp. Раздача файлов предполагается через nginx по адресу из
+# repository variable PHANTOM_UPDATE_BASE_URL.
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-master
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+
+      - name: Test
+        run: go test ./...
+
+      - name: Resolve version and update base URL
+        id: meta
+        shell: pwsh
+        run: |
+          $sha = "${{ github.sha }}"
+          if ($sha.Length -ge 7) { $sha = $sha.Substring(0, 7) }
+          $version = "0.0.0-dev.$sha"
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+          $base = "${{ vars.PHANTOM_UPDATE_BASE_URL }}"
+          if ([string]::IsNullOrWhiteSpace($base)) {
+            throw "Не задана repository variable PHANTOM_UPDATE_BASE_URL (например https://kermy.org/air_phantom)"
+          }
+          $base = $base.TrimEnd('/')
+          "base=$base" >> $env:GITHUB_OUTPUT
+          Write-Host "version=$version base=$base"
+
+      - name: Decode signing certificate (optional)
+        id: cert
+        shell: pwsh
+        env:
+          PFX: ${{ secrets.WIN_CERT_PFX_BASE64 }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:PFX)) {
+            "has=0" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          [IO.File]::WriteAllBytes("$PWD\cert.pfx", [Convert]::FromBase64String($env:PFX))
+          "has=1" >> $env:GITHUB_OUTPUT
+
+      - name: Build portable exe
+        shell: pwsh
+        env:
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          & pwsh -NoProfile -File scripts/build.ps1 `
+            -Version "${{ steps.meta.outputs.version }}" `
+            -Output "dist/air_phantom-windows-amd64.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          if ("${{ steps.cert.outputs.has }}" -eq "1") {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin","$env:ProgramFiles\Windows Kits\10\bin" `
+              -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '\\x64\\' } |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1
+            if (-not $signtool) { throw "signtool.exe не найден" }
+            & $signtool.FullName sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
+              /f cert.pfx /p "$env:WIN_CERT_PASSWORD" dist/air_phantom-windows-amd64.exe
+            if ($LASTEXITCODE -ne 0) { throw "не удалось подписать exe" }
+          }
+
+          Copy-Item config/phantom.example.yaml dist/phantom.example.yaml -Force
+          Compress-Archive -Path dist/air_phantom-windows-amd64.exe,dist/phantom.example.yaml `
+            -DestinationPath dist/air_phantom-windows-amd64.zip -Force
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          (Get-FileHash dist/air_phantom-windows-amd64.exe -Algorithm SHA256).Hash.ToLower() |
+            Set-Content dist/exe.sha256 -Encoding ASCII
+          (Get-FileHash dist/air_phantom-windows-amd64.zip -Algorithm SHA256).Hash.ToLower() |
+            Set-Content dist/zip.sha256 -Encoding ASCII
+
+      - name: Generate latest.json
+        shell: pwsh
+        run: |
+          $base = "${{ steps.meta.outputs.base }}"
+          $version = "${{ steps.meta.outputs.version }}"
+          $exeHash = (Get-Content dist/exe.sha256 -Raw).Trim()
+          $zipHash = (Get-Content dist/zip.sha256 -Raw).Trim()
+
+          $entry = [ordered]@{
+            url = "$base/air_phantom-windows-amd64.exe"
+            sha256 = $exeHash
+            signature = ""
+            zip_url = "$base/air_phantom-windows-amd64.zip"
+            zip_sha256 = $zipHash
+            min_supported_version = "0.1.0"
+          }
+
+          $manifest = [ordered]@{
+            version = $version
+            released_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            protocol_version = 1
+            platforms = [ordered]@{
+              "windows-amd64" = $entry
+              "linux-amd64" = $null
+              "linux-arm64" = $null
+              "macos-amd64" = $null
+              "macos-arm64" = $null
+            }
+          }
+          $manifest | ConvertTo-Json -Depth 8 | Set-Content dist/latest.json -Encoding UTF8
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: air_phantom-deploy
+          path: |
+            dist/air_phantom-windows-amd64.exe
+            dist/air_phantom-windows-amd64.zip
+            dist/*.sha256
+            dist/latest.json
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: air_phantom-deploy
+          path: dist
+
+      - name: Copy files to VPS
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.HOST }}
+          username: ${{ secrets.USERNAME }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT || '22' }}
+          source: "dist/*"
+          target: ${{ secrets.DEPLOY_PATH }}
+          strip_components: 1
+          overwrite: true
+
+      - name: Finalize on VPS
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.HOST }}
+          username: ${{ secrets.USERNAME }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT || '22' }}
+          script_stop: true
+          script: |
+            cd "${{ secrets.DEPLOY_PATH }}"
+            chmod 644 *.exe *.zip *.json *.sha256 2>/dev/null || true
+            echo "deployed version: ${{ needs.build.outputs.version }}"
+            ls -la
+            if command -v nginx >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+              sudo nginx -s reload || true
+            fi

@@ -24,5 +24,4 @@ if (-not $Version) {
     -Version $Version `
     -Output (Join-Path $dest "air_phantom-windows-amd64-dev.exe") `
     -APIURL $APIURL `
-    -GRPCEndpoint $GRPCEndpoint `
-    -GRPCInsecure
+    -GRPCEndpoint $GRPCEndpoint
